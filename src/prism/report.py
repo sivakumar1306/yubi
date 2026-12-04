@@ -68,6 +68,11 @@ def charts(res, sim) -> dict[str, str]:
     for i, (key, lab, col) in enumerate(ABL):
         vals = [np.mean(t[f"abl_{key}_0.9"][ev][g == gi]) if (g == gi).any() else np.nan for gi in xs]
         ax.bar(xs + (i - 1.5) * width, vals, width * 0.9, color=col, label=lab)
+        if key == "mondrian_aci":  # 95% Wilson interval: is the gap statistically real?
+            from .backtest import wilson
+            ci = [wilson(int(t[f"abl_{key}_0.9"][ev][g == gi].sum()), int((g == gi).sum())) for gi in xs]
+            ax.errorbar(xs + (i - 1.5) * width, vals, yerr=[[v - c[0] for v, c in zip(vals, ci)],
+                        [c[1] - v for v, c in zip(vals, ci)]], fmt="none", ecolor=C["text"], elinewidth=1, capsize=3)
     ax.axhline(0.9, color=C["text"], lw=1, ls="--")
     ax.set_xticks(xs, [f"{n}\n(n={int((g == i).sum())})" for i, n in enumerate(LIQ_GROUPS)])
     ax.set_ylim(0.4, 1.0)
@@ -184,9 +189,27 @@ def render_html(res, sim, runtime_s: float) -> str:
                _p(s.get("shock_window_cov90", {}).get(k))] for k, lab, _ in ABL],
               ["Interval layer", "50%", "80%", "90%", "95%", "Worst-group |gap| @90", "Shock window @90"])
     eg = s["exec_by_group"]
-    t4 = _tbl([[g, v["n"], _p(v["prism_cov90"]), _p(v["prism_width90"]), _p(v["prism_mae_px"]), _p(v["lt_mae_px"]),
-                _p(v["mx_mae_px"])] for g, v in eg.items()],
-              ["Regime", "n prints", "PRISM cov90", "PRISM width90", "PRISM MAE", "Last-trade MAE", "Matrix MAE"])
+    t4 = _tbl([[g, v["n"], _p(v["prism_cov90"]), f"[{_p(v['prism_cov90_ci95'][0])}, {_p(v['prism_cov90_ci95'][1])}]",
+                _p(v["prism_width90"]), _p(v["prism_mae_px"]), _p(v["lt_mae_px"]), _p(v["mx_mae_px"])] for g, v in eg.items()],
+              ["Regime", "n prints", "PRISM cov90", "95% CI (Wilson)", "PRISM width90", "PRISM MAE", "Last-trade MAE",
+               "Matrix MAE"])
+    bc = fv["prism"].get("bayes_coverage", {})
+    t5 = _tbl([["Bayesian posterior (latent truth)"] + [_p(bc.get(str(l))) for l in (0.5, 0.8, 0.9, 0.95)]
+               + [_p(fv["prism"].get("mean_sq_std_error"))]],
+              ["Band", "50%", "80%", "90%", "95%", "E[z^2] (ideal 1)"])
+    rob = s.get("robustness")
+    t6 = ""
+    if rob:
+        ag = rob["aggregate"]
+        names = [("cov90", "90% band coverage (next-day prints)"), ("worst_group_gap90", "Worst liquidity-group gap @90"),
+                 ("shock_cov90", "90% coverage, 30d after shock"), ("bayes_fair_cov90", "Bayesian 90% coverage of latent truth"),
+                 ("fair_mae_px", "PRISM fair-value MAE (px)"), ("lt_fair_mae_px", "Last-trade fair-value MAE (px)"),
+                 ("is90", "PRISM interval score @90"), ("lt_is90", "Last-trade interval score @90")]
+        t6 = (f"<h2>7. Robustness across {len(rob['seeds'])} independent markets</h2>"
+              + _tbl([[lab, _p(ag[k]["mean"]), _p(ag[k]["sd"]), _p(ag[k]["min"]), _p(ag[k]["max"])] for k, lab in names],
+                     ["Metric", "mean", "sd", "min", "max"])
+              + "<p class=\"m\">Each seed draws a new universe, liquidity profile, adversarial prints and shock date "
+                "(<code>python -m prism robustness</code>).</p>")
     lat = s["latency_ms"]
     hyper = json.dumps(s["hyper_final"], indent=1)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -211,8 +234,8 @@ seed {sim.config.seed} · {s['n_scored_prints']} out-of-sample prints scored fro
 <p class="m">Same point predictions, different interval layers. Model-only Gaussian intervals are overconfident (misspecification: heavy-tailed, liquidity-dependent print noise). Global conformal fixes the average but not the illiquid tail; Mondrian conformal fixes per-regime coverage; ACI restores coverage after the regime break.</p>
 <h2>3. By liquidity regime</h2>{t4}<div class="g">{img('width')}{img('pit')}</div>
 <h2>4. Latent fair value (simulation-only diagnostic)</h2>{t2}{img('fair_mae')}
-<p class="m">Bayesian 90% credible coverage of the latent fair spread: {_p(fv['prism']['bayes_cov90'])} (model-only; reported honestly - the conformal layer is what carries the guarantee on observable prints).</p>
+<p class="m">Calibration of the model's own (pre-conformal) Bayesian bands against the latent fair value - a quantity no real desk can observe. Truth is measured against the engine's fitted curve (price-equivalent).</p>{t5}
 {img('example')}
 <h2>5. Adversarial prints</h2><p>{s['adversarial_prints']['n']} fat-finger / distressed prints in the evaluation window; {100*s['adversarial_prints'].get('outside_prism_95_band', float('nan')):.1f}% fall outside PRISM's 95% band (i.e. are flagged), and Student-t EM down-weights them in the fit.</p>
-<h2>6. Performance</h2><div class="g">{img('latency')}<pre>{json.dumps(lat, indent=1)}\n\nEmpirical-Bayes hyper-parameters (final):\n{hyper}</pre></div>
+<h2>6. Performance</h2><div class="g">{img('latency')}<pre>{json.dumps(lat, indent=1)}\n\nEmpirical-Bayes hyper-parameters (final):\n{hyper}</pre></div>{t6}
 </body></html>"""

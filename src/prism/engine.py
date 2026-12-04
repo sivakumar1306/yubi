@@ -50,8 +50,6 @@ def liquidity_group(days_since: np.ndarray) -> np.ndarray:
 
 @dataclass
 class EngineConfig:
-    knot_spacing: int = 5
-    n_knots: int = 24
     nu: float = 4.0
     reopt_every: int = 100
     max_hyper_iter: int = 15
@@ -168,13 +166,15 @@ class ValuationSnapshot:
         tenor = np.array([(b.maturity - self.date).days / 365.0])
         iss = np.array([model.issuer_index.get(b.issuer_id, -1)])
         pr = model.predict_rows(self.post, statics, tenor, iss, np.array([-1]))
-        m, var_fair = float(pr["mean"][0]), float(pr["var"][0])
+        m = float(pr["mean"][0])
+        var_fair = float(pr["var"][0]) + (self.post.hyper.sig_curve_bp / np.exp(m)) ** 2
         book = BondBook([b])
         fb = book.flows(np.array([0]), self.date)
         dv = float(spread_dv01(self.curve, fb, np.array([np.exp(m)]))[0])
         h = self.post.hyper
         sig = h.sig_retail if retail else h.sig_inst
-        var_exec = var_fair + h.q_factor + h.rho_drift + (sig / (dv * np.exp(m))) ** 2
+        lm = float(self.model.liq_multiplier(h, np.array([0]))[0])  # never traded
+        var_exec = var_fair + h.q_factor + h.rho_drift + lm * (sig / (dv * np.exp(m))) ** 2
         out = self._render(b, fb, m, var_fair, var_exec, dv, "never", -1,
                            {k: v[0] for k, v in pr["components"].items()}, retail)
         out["new_issuer"] = bool(iss[0] < 0)
@@ -187,7 +187,7 @@ class ValuationEngine:
         self.cfg = config or EngineConfig()
         self.book = BondBook(bonds)
         self.gbook = BondBook(gov_bonds)
-        self.model = SpreadGMRF(bonds, sectors, self.cfg.knot_spacing, self.cfg.n_knots, self.cfg.nu)
+        self.model = SpreadGMRF(bonds, sectors, nu=self.cfg.nu)
         groups = LIQ_GROUPS if self.cfg.mondrian else ("all",)
         self.calib = MondrianACI(groups, self.cfg.levels, self.cfg.calib_window, self.cfg.aci_gamma,
                                  adaptive=self.cfg.adaptive)
@@ -279,7 +279,7 @@ class ValuationEngine:
             return Observations.empty()
         cat = {f: np.concatenate([getattr(o, f) for o in self._obs])
                for f in ("bond", "day", "s_bps", "dv01", "retail", "tenor")}
-        horizon = self.cfg.knot_spacing * (self.cfg.n_knots - 1)
+        horizon = self.model.horizon
         recent = cat["day"] >= day - horizon
         # keep each bond's latest print day even if older than the window
         latest = cat["day"] == self.last_trade_day[cat["bond"]]
@@ -287,6 +287,10 @@ class ValuationEngine:
         # compact storage: drop anything that can never be used again
         self._obs = [Observations(*(cat[f][keep] for f in ("bond", "day", "s_bps", "dv01", "retail", "tenor")))]
         return self._obs[0]
+
+    @staticmethod
+    def hyper_curve(post: Posterior) -> float:
+        return post.hyper.sig_curve_bp
 
     def _fit_and_publish(self, day: int, dt: date, curve: NSSCurve) -> ValuationSnapshot:
         t0 = time.perf_counter()
@@ -304,14 +308,20 @@ class ValuationEngine:
         alive = np.nonzero((self.book.issue_ord <= o) & (self.book.maturity_ord - o > MIN_DAYS_TO_MATURITY))[0]
         tenor = (self.book.maturity_ord[alive] - o) / 365.0
         pr = self.model.predict_bonds(post, alive, tenor)
-        m, var_fair = pr["mean"], pr["var"]
+        m = pr["mean"]
+        # today's curve-fit error moves the spread-equivalent of today's fair price
+        var_fair = pr["var"] + (self.hyper_curve(post) / np.exp(m)) ** 2
         fb = self.book.flows(alive, dt)
         dv = spread_dv01(curve, fb, np.exp(m))
         h = post.hyper
         s_hat = np.exp(m)
         step = h.q_factor + h.rho_drift
-        var_inst = var_fair + step + (h.sig_inst / (dv * s_hat)) ** 2
-        var_retail = var_fair + step + (h.sig_retail / (dv * s_hat)) ** 2
+        lm = self.model.liq_multiplier(h, post.bond_counts[alive])
+        lam_b = post.meta.get("bond_noise_scale")
+        if lam_b is not None:
+            lm = lm * lam_b[alive]
+        var_inst = var_fair + step + lm * (h.sig_inst / (dv * s_hat)) ** 2
+        var_retail = var_fair + step + lm * (h.sig_retail / (dv * s_hat)) ** 2
         ds = np.where(self.last_trade_day[alive] >= 0, day - self.last_trade_day[alive], -1)
         gid = liquidity_group(ds)
         quant, raw = {}, {}

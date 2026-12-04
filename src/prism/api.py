@@ -132,7 +132,7 @@ def create_app(snap: ValuationSnapshot, summary: dict | None = None, report_path
     def sectors():
         s, _ = store.get()
         paths = s.model.sector_factor_path(s.post)
-        return {"knot_spacing_days": s.model.K, "factors": {k: v.round(5).tolist() for k, v in paths.items()}}
+        return {"knot_ages_days": s.model.ages_F.tolist(), "factors": {k: v.round(5).tolist() for k, v in paths.items()}}
 
     @app.get("/api/model")
     def model_info():

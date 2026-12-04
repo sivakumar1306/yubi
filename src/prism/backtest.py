@@ -27,7 +27,7 @@ from .calibration.conformal import MondrianACI, conformal_quantile
 from .calibration.metrics import coverage, crps_gaussian, interval_score, pit_ks
 from .engine import LIQ_GROUPS, EngineConfig, ValuationEngine
 from .market_sim import SECTORS, SimResult
-from .pricing import clean_from_spread
+from .pricing import clean_from_spread, spread_from_clean
 
 TENOR_EDGES = np.array([0, 2, 4, 7, 100.0])
 
@@ -223,6 +223,13 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
         p_lt = clean_from_spread(snap.curve, fbA, np.exp(lt_all))
         p_mx = clean_from_spread(snap.curve, fbA, np.exp(mx_all))
         fair = sim.fair_clean[d, al_ok]
+        # Latent truth measured against the ENGINE's curve: the model's spreads are
+        # relative to the fitted G-Sec curve, so comparing with spreads relative to the
+        # simulator's true curve would score curve-extrapolation error as model error.
+        # This is exactly equivalent to scoring the band in price space.
+        truth_eng = np.log(np.maximum(spread_from_clean(snap.curve, fbA, fair), 1e-3))
+        truth = truth.copy()
+        truth[ok] = truth_eng
         F["day"].extend([d] * len(al_ok)); F["bond"].extend(al_ok.tolist())
         F["group"].extend(snap.group[ok].tolist())
         F["err_log"].extend((snap.m[ok] - truth[ok]).tolist())
@@ -234,7 +241,8 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
             r = snap.pos[example_bond]
             example["day"].append(d); example["m"].append(float(snap.m[r]))
             example["sd"].append(float(np.sqrt(snap.var_inst[r])))
-            example["truth"].append(float(np.log(sim.true_spread[d, example_bond])))
+            example["truth"].append(float(truth[np.searchsorted(al, example_bond)]) if example_bond in set(al_ok.tolist())
+                                    else float(np.log(sim.true_spread[d, example_bond])))
             q90 = snap.quantiles[LIQ_GROUPS[snap.group[r]]].get(0.9, 1.645) if snap.quantiles else 1.645
             example.setdefault("q90", []).append(float(q90))
         if progress and d % 25 == 0:
@@ -255,6 +263,16 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
     res.summary = summarize(res, sim, eng, eval_from, lv)
     res.engine = eng
     return res
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for a binomial proportion (coverage of n prints)."""
+    if n == 0:
+        return float("nan"), float("nan")
+    p = k / n
+    c = (p + z * z / (2 * n)) / (1 + z * z / n)
+    h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return float(c - h), float(c + h)
 
 
 def _grp_stats(mask_fn, arr_groups):
@@ -294,8 +312,10 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
         sel = g == gi
         if sel.sum() == 0:
             continue
+        hit = (clean[sel] >= t["lo_0.9"][ev][sel]) & (clean[sel] <= t["hi_0.9"][ev][sel])
+        lo_ci, hi_ci = wilson(int(hit.sum()), int(sel.sum()))
         out["exec_by_group"][gname] = {
-            "n": int(sel.sum()),
+            "n": int(sel.sum()), "prism_cov90_ci95": [lo_ci, hi_ci],
             "prism_cov90": coverage(clean[sel], t["lo_0.9"][ev][sel], t["hi_0.9"][ev][sel]),
             "prism_width90": float(np.mean(t["hi_0.9"][ev][sel] - t["lo_0.9"][ev][sel])),
             "prism_mae_px": float(np.mean(np.abs(t["mid_px"][ev][sel] - clean[sel]))),
@@ -345,6 +365,9 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
                     "mae_px": float(np.mean(np.abs(f[pcol][fe]))),
                     "rmse_px": float(np.sqrt(np.mean(f[pcol][fe] ** 2)))}
     fv["prism"]["bayes_cov90"] = float(np.mean(np.abs(f["err_log"][fe]) <= 1.645 * f["sd_fair"][fe]))
+    zr = np.abs(f["err_log"][fe]) / f["sd_fair"][fe]
+    fv["prism"]["bayes_coverage"] = {str(l): float(np.mean(zr <= norm.ppf(0.5 + l / 2))) for l in levels}
+    fv["prism"]["mean_sq_std_error"] = float(np.mean(zr ** 2))
     fv["by_group"] = {}
     for gi, gname in enumerate(LIQ_GROUPS):
         sel = fe & (f["group"] == gi)

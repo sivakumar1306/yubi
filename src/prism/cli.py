@@ -2,6 +2,7 @@
 
     python -m prism run    [--out artifacts] [--seed 7] [--days 260] [--issuers 110]
     python -m prism bench  [--n 20000]
+    python -m prism robustness [--seeds 1 2 3 4 5 6]
     python -m prism serve  [--artifacts artifacts] [--port 8000]
 """
 from __future__ import annotations
@@ -86,6 +87,9 @@ def cmd_run(a) -> int:
     res.summary["benchmarks"] = bench(a.bench_n)
     runtime = time.perf_counter() - t0
     res.summary["runtime_s"] = runtime
+    rob = out / "robustness.json"  # produced by `python -m prism robustness`; folded into the report if present
+    if rob.exists():
+        res.summary["robustness"] = json.loads(rob.read_text())
     res.summary["environment"] = {"python": sys.version.split()[0], "numpy": np.__version__,
                                   "seed": a.seed, "days": a.days, "issuers": a.issuers, "warmup": a.warmup,
                                   "shock_day": shock}
@@ -127,6 +131,14 @@ def cmd_serve(a) -> int:
     return 0
 
 
+def cmd_robustness(a) -> int:
+    from .robustness import run
+    res = run(a.seeds, a.out, a.workers)
+    for k, v in res["aggregate"].items():
+        print(f"  {k:<26} {v['mean']:.4f} +- {v['sd']:.4f}   [{v['min']:.4f}, {v['max']:.4f}]")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="prism", description="Illiquid bond valuation with calibrated uncertainty")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -142,6 +154,11 @@ def main(argv=None) -> int:
     b = sub.add_parser("bench", help="pricing kernel microbenchmarks")
     b.add_argument("--n", type=int, default=20000)
     b.set_defaults(fn=cmd_bench)
+    rb = sub.add_parser("robustness", help="multi-seed robustness study (independent markets)")
+    rb.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5, 6])
+    rb.add_argument("--out", default="artifacts")
+    rb.add_argument("--workers", type=int, default=2)
+    rb.set_defaults(fn=cmd_robustness)
     s = sub.add_parser("serve", help="REST API + dashboard over the latest snapshot")
     s.add_argument("--artifacts", default="artifacts")
     s.add_argument("--host", default="0.0.0.0")

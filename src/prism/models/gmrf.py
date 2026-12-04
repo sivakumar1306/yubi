@@ -2,25 +2,34 @@
 
 Observation model (one row per trade ``i`` of bond ``j`` on business day ``d``)::
 
-    y_i = log s_i = x_j(d)' beta              # rating ladder, sector, tenor, structure
-                  + u_issuer(j)(d)            # issuer credit random walk, u(T) ~ N(0, tau_I^2)
-                  + v_j                       # bond random effect       ~ N(0, tau_B^2)
-                  + F_sector(j)(d)            # sector random-walk factor, F(T) := 0
+    y_i = log s_i = x_j(d)' beta          # rating ladder, sector, tenor, structure
+                  + u_issuer(j)(d)        # issuer credit random walk, u(T) ~ N(0, tau_I^2)
+                  + v_j                   # bond premium               ~ N(0, tau_B^2)
+                  + F_sector(j)(d)        # sector random-walk factor, F(T) := 0
                   + eps_i
 
-    eps_i ~ Student-t_nu(0, sigma_i^2)
-    sigma_i^2 = (sigma_P(size_i) / (DV01_i * s_hat_i))^2   # price noise -> log-spread (delta method)
-              + rho * (T - d_i)                            # bond-level idiosyncratic drift since print
+    eps_i ~ Student-t_nu(0, sigma_i^2)                              (EM weights, capped at 1)
+    sigma_i^2 = lambda_j * L(n_j) * (sigma_P(ticket) / (DV01_i s_hat_i))^2   # print noise, delta method
+              + (sigma_curve / s_hat_i)^2                                    # curve-fit error that day
+              + rho_bond * age_i                                             # bond drift since print
+              + rho_issuer * (age_i - H_I)^+ + q * (age_i - H_F)^+           # drift beyond knot horizon
 
-The sector factor lives on weekly knots (linear interpolation) with a
-random-walk prior; anchoring the knot at the valuation date to zero makes the
-static terms the *current* spread level, so stale prints are rolled forward
-by the sector's estimated move ("matrix roll-forward", done jointly).
+    L(n_j)   = exp(eta * (log 11 - log(1 + n_j)))  observable illiquidity: fewer prints -> noisier quotes
+    lambda_j = per-bond noise scale, conjugate-shrunk EM estimate (erratic dealers are trusted less)
 
-Everything is jointly Gaussian given the Student-t EM weights, so the posterior
-is exact: ``A = X'WX + Lambda``, ``theta = mu0 + A^{-1} X'W(y - X mu0)`` via a
-sparse symmetric factorisation (P ~ 2.5e3, ~0.5% dense). Hyper-parameters are set by type-II maximum
-likelihood (empirical Bayes) using the closed-form marginal likelihood.
+Random walks live on *non-uniform* knot grids (daily near the valuation date,
+sparse further back) with exact-gap increment variances, and their increments
+are Student-t (EM weights on the increment precisions), so a sector or issuer
+can *jump* (credit event, contagion) without the Gaussian smoothing that makes a
+plain random walk confidently wrong for days after a shock. Anchoring the sector
+factor at the valuation date to zero makes the static terms the *current*
+level: stale prints are rolled forward by the sector's estimated move.
+
+Given the EM weights everything is jointly Gaussian, so the posterior is exact:
+``A = X'WX + Lambda``, ``theta = mu0 + A^{-1} X'W(y - X mu0)`` via a sparse
+symmetric factorisation (P ~ 2.5e3, ~0.5% dense). The 9 hyper-parameters are set
+by type-II maximum likelihood (empirical Bayes) on the closed-form marginal
+likelihood, which the tests verify against a brute-force dense Gaussian density.
 """
 from __future__ import annotations
 
@@ -35,6 +44,7 @@ from ..bond import RATINGS, Bond
 
 LOG_SPREAD_FLOOR_BPS = 5.0
 ANCHOR_PRECISION = 1e8
+LIQ_REF = float(np.log1p(10.0))
 
 
 @dataclass
@@ -46,10 +56,13 @@ class Hyper:
     sig_inst: float = 0.15  # price noise (per 100) institutional prints
     sig_retail: float = 0.35  # price noise retail odd-lot prints
     rho_issuer: float = 1e-5  # daily variance of issuer credit random walk
+    eta_liq: float = 0.5  # elasticity of print-noise variance to bond illiquidity
+    sig_curve_bp: float = 1.0  # day-to-day risk-free curve-fit error, in bp of spread
 
-    NAMES = ("tau_issuer", "tau_bond", "q_factor", "rho_drift", "sig_inst", "sig_retail", "rho_issuer")
-    LOWER = np.log([0.01, 0.005, 1e-7, 1e-9, 0.01, 0.01, 1e-8])
-    UPPER = np.log([1.5, 0.8, 5e-3, 5e-3, 3.0, 5.0, 5e-3])
+    NAMES = ("tau_issuer", "tau_bond", "q_factor", "rho_drift", "sig_inst", "sig_retail", "rho_issuer", "eta_liq",
+             "sig_curve_bp")
+    LOWER = np.log([0.01, 0.005, 1e-7, 1e-9, 0.01, 0.01, 1e-8, 1e-3, 0.01])
+    UPPER = np.log([1.5, 0.8, 5e-3, 5e-3, 3.0, 5.0, 5e-3, 3.0, 25.0])
 
     def vec(self) -> np.ndarray:
         return np.log([getattr(self, n) for n in self.NAMES])
@@ -150,17 +163,40 @@ class Posterior:
     resid_z: np.ndarray
     log_marginal: float
     meta: dict = field(default_factory=dict)
+    bond_counts: np.ndarray | None = None  # prints per bond in the fitting window (illiquidity proxy)
 
 
-def _chain_precision(n: int, step_prec: float, node0_prec: float) -> sparse.csr_matrix:
-    """Precision of a random walk x_0 ~ N(0, 1/node0_prec), x_{k+1}-x_k ~ N(0, 1/step_prec)."""
-    main = np.full(n, 2.0 * step_prec)
-    main[0] = step_prec + node0_prec
-    main[-1] = step_prec if n > 1 else node0_prec
-    if n == 1:
-        main[0] = node0_prec
-    off = np.full(n - 1, -step_prec)
-    return sparse.diags([off, main, off], [-1, 0, 1], format="csr")
+def _chain_precision(n: int, step_prec, node0_prec: float) -> sparse.csr_matrix:
+    """Precision of a random walk x_0 ~ N(0, 1/node0_prec), x_{k+1}-x_k ~ N(0, 1/step_prec[k]).
+
+    ``step_prec`` may be a scalar or a length n-1 vector (non-uniform knot spacing)."""
+    return _stacked_chains(np.broadcast_to(np.asarray(step_prec, float), (1, max(n - 1, 0))), node0_prec)
+
+
+def _stacked_chains(step_prec: np.ndarray, node0_prec: float) -> sparse.csr_matrix:
+    """Block-diagonal precision of m independent random-walk chains of n knots.
+
+    ``step_prec`` is (m, n-1): one precision per increment, so each increment can
+    carry its own EM weight (Student-t increments = jump-robust random walk)."""
+    m, nm1 = step_prec.shape
+    n = nm1 + 1
+    main = np.zeros((m, n))
+    main[:, 0] = node0_prec
+    main[:, :-1] += step_prec
+    main[:, 1:] += step_prec
+    off = np.zeros((m, n))
+    off[:, :-1] = -step_prec  # last entry of each block is a zero separator
+    off = off.ravel()[:-1]
+    return sparse.diags([off, main.ravel(), off], [-1, 0, 1], format="csr")
+
+
+# Knot grids (ages in business days back from the valuation date). Dense near
+# "today", where the current level is identified and fresh prints arrive; sparse
+# further back, where old prints are already down-weighted by drift. Each random
+# walk increment's variance equals rate x (exact gap), so the prior is the exact
+# marginal of a continuous-time random walk at the knots.
+SECTOR_KNOT_AGES = (0, 1, 2, 3, 4, 6, 8, 11, 15, 20, 26, 33, 42, 53, 66, 82, 100, 115)
+ISSUER_KNOT_AGES = (0, 1, 2, 4, 7, 11, 16, 23, 32, 44, 60, 80, 100, 115)
 
 
 class _Factor:
@@ -183,9 +219,10 @@ class _Factor:
 
 
 class SpreadGMRF:
-    def __init__(self, bonds: list[Bond], sectors: tuple[str, ...], knot_spacing: int = 5,
-                 n_knots: int = 24, nu: float = 4.0, irls_iters: int = 3,
-                 issuer_knot_spacing: int = 10, issuer_knots: int = 12):
+    def __init__(self, bonds: list[Bond], sectors: tuple[str, ...],
+                 sector_knot_ages=SECTOR_KNOT_AGES, issuer_knot_ages=ISSUER_KNOT_AGES,
+                 nu: float = 4.0, irls_iters: int = 3, cap_weights: bool = True,
+                 nu_rw: float | None = 3.0, bond_noise_prior: float | None = 8.0):
         self.bonds = list(bonds)
         self.features = FeatureMap(self.bonds, sectors)
         self.sectors = self.features.sectors
@@ -195,8 +232,16 @@ class SpreadGMRF:
         self.bond_issuer = np.array([self.issuer_index[b.issuer_id] for b in self.bonds], int)
         self.statics = np.array([self.features.static(b) for b in self.bonds], float).reshape(-1, 5)
         self.bond_sector = self.statics[:, 2].astype(int)
-        self.K, self.nK, self.nu, self.irls_iters = knot_spacing, n_knots, nu, irls_iters
-        self.KI, self.nKI = issuer_knot_spacing, issuer_knots
+        self.ages_F = np.asarray(sector_knot_ages, float)
+        self.ages_I = np.asarray(issuer_knot_ages, float)
+        for a in (self.ages_F, self.ages_I):
+            if a[0] != 0 or np.any(np.diff(a) <= 0):
+                raise ValueError("knot ages must start at 0 and strictly increase")
+        self.nK, self.nKI = len(self.ages_F), len(self.ages_I)
+        self.horizon = int(max(self.ages_F[-1], self.ages_I[-1]))
+        self.nu, self.irls_iters, self.nu_rw = nu, irls_iters, nu_rw
+        self.bond_noise_prior = bond_noise_prior
+        self.cap_weights = cap_weights
         self.p = self.features.p
         self.nI, self.nB, self.nS = len(issuers), len(self.bonds), len(self.sectors)
         self.off_u = self.p
@@ -206,11 +251,13 @@ class SpreadGMRF:
 
     # ------------------------------------------------------------------ design
     @staticmethod
-    def _interp(age_days: np.ndarray, spacing: int, n: int):
-        x = np.clip(age_days / spacing, 0.0, n - 1)
-        k0 = np.floor(x).astype(int)
-        frac = x - k0
-        return k0, np.minimum(k0 + 1, n - 1), frac
+    def _interp(age_days: np.ndarray, ages: np.ndarray):
+        """Linear-interpolation loadings of an observation of given age on the knot grid."""
+        a = np.clip(np.asarray(age_days, float), 0.0, ages[-1])
+        k0 = np.clip(np.searchsorted(ages, a, side="right") - 1, 0, len(ages) - 2)
+        k1 = k0 + 1
+        frac = (a - ages[k0]) / (ages[k1] - ages[k0])
+        return k0, k1, frac
 
     def design(self, obs: Observations, val_day: int) -> sparse.csr_matrix:
         n = len(obs)
@@ -219,13 +266,13 @@ class SpreadGMRF:
         rows = np.arange(n)
         R, C, V = [np.repeat(rows, self.p)], [np.tile(np.arange(self.p), n)], [Xf.ravel()]
         # issuer random walk (dynamic issuer credit)
-        i0, i1, fi = self._interp(age, self.KI, self.nKI)
+        i0, i1, fi = self._interp(age, self.ages_I)
         base = self.off_u + self.bond_issuer[obs.bond] * self.nKI
         R += [rows, rows]; C += [base + i0, base + i1]; V += [1.0 - fi, fi]
         # bond effect
         R.append(rows); C.append(self.off_v + obs.bond); V.append(np.ones(n))
         # sector factor (anchored at valuation day)
-        k0, k1, frac = self._interp(age, self.K, self.nK)
+        k0, k1, frac = self._interp(age, self.ages_F)
         sec = self.bond_sector[obs.bond]
         ok = sec >= 0
         R += [rows[ok], rows[ok]]
@@ -233,36 +280,86 @@ class SpreadGMRF:
         V += [1.0 - frac[ok], frac[ok]]
         return sparse.csr_matrix((np.concatenate(V), (np.concatenate(R), np.concatenate(C))), shape=(n, self.P))
 
-    def prior(self, h: Hyper) -> tuple[np.ndarray, sparse.csr_matrix, float]:
-        """Return (mu0, Lambda sparse, logdet Lambda)."""
+    def prior(self, h: Hyper, w_iss: np.ndarray | None = None, w_fac: np.ndarray | None = None
+              ) -> tuple[np.ndarray, sparse.csr_matrix, float]:
+        """Return (mu0, Lambda sparse, logdet Lambda).
+
+        ``w_iss`` (nI, nKI-1) / ``w_fac`` (nS, nK-1) are EM weights on the random-walk
+        increments (1 = Gaussian; < 1 lets that increment be a jump)."""
         mu0 = np.zeros(self.P)
         mu0[: self.p] = self.features.prior_mu
         beta_prec = 1.0 / self.features.prior_sd**2
-        iss_step = 1.0 / (self.KI * h.rho_issuer)
-        iss_blk = _chain_precision(self.nKI, iss_step, 1.0 / h.tau_issuer**2)
-        f_step = 1.0 / (self.K * h.q_factor)
-        f_blk = _chain_precision(self.nK, f_step, ANCHOR_PRECISION)
+        iss_step = self.iss_base_prec(h) * (1.0 if w_iss is None else w_iss)
+        iss_step = np.broadcast_to(iss_step, (self.nI, self.nKI - 1))
+        f_step = self.fac_base_prec(h) * (1.0 if w_fac is None else w_fac)
+        f_step = np.broadcast_to(f_step, (self.nS, self.nK - 1))
         lam = sparse.block_diag([
             sparse.diags(beta_prec),
-            sparse.kron(sparse.identity(self.nI), iss_blk),
+            _stacked_chains(iss_step, 1.0 / h.tau_issuer**2),
             sparse.identity(self.nB) / h.tau_bond**2,
-            sparse.kron(sparse.identity(self.nS), f_blk),
+            _stacked_chains(f_step, ANCHOR_PRECISION),
         ], format="csr")
         logdet = float(np.log(beta_prec).sum()
-                       + self.nI * (np.log(1.0 / h.tau_issuer**2) + (self.nKI - 1) * np.log(iss_step))
+                       + self.nI * np.log(1.0 / h.tau_issuer**2) + np.log(iss_step).sum()
                        + self.nB * np.log(1.0 / h.tau_bond**2)
-                       + self.nS * (np.log(ANCHOR_PRECISION) + (self.nK - 1) * np.log(f_step)))
+                       + self.nS * np.log(ANCHOR_PRECISION) + np.log(f_step).sum())
         return mu0, lam, logdet
 
+    def iss_base_prec(self, h: Hyper) -> np.ndarray:
+        return 1.0 / (np.diff(self.ages_I) * h.rho_issuer)
+
+    def fac_base_prec(self, h: Hyper) -> np.ndarray:
+        return 1.0 / (np.diff(self.ages_F) * h.q_factor)
+
+    def increment_weights(self, theta: np.ndarray, h: Hyper) -> tuple[np.ndarray, np.ndarray]:
+        """Student-t EM weights for random-walk increments (capped at 1)."""
+        U = theta[self.off_u:self.off_v].reshape(self.nI, self.nKI)
+        F = theta[self.off_F:].reshape(self.nS, self.nK)
+        zi = np.diff(U, axis=1) ** 2 * self.iss_base_prec(h)
+        zf = np.diff(F, axis=1) ** 2 * self.fac_base_prec(h)
+        nu = self.nu_rw
+        return (np.minimum((nu + 1) / (nu + zi), 1.0), np.minimum((nu + 1) / (nu + zf), 1.0))
+
     @staticmethod
-    def obs_variance(h: Hyper, obs: Observations, s_hat: np.ndarray, val_day: int) -> np.ndarray:
+    def liq_multiplier(h: Hyper, counts: np.ndarray) -> np.ndarray:
+        """Print-noise variance multiplier from an *observable* illiquidity proxy:
+        ``exp(eta * (log(1+10) - log(1+n_j)))`` with ``n_j`` the bond's prints in the
+        window. Dealer quotes on rarely-traded bonds are wider and noisier; one shared
+        noise level would over-trust the few prints of illiquid bonds."""
+        return np.exp(h.eta_liq * (LIQ_REF - np.log1p(np.asarray(counts, float))))
+
+    def bond_noise_scale(self, obs: Observations, z2_unit: np.ndarray, w: np.ndarray,
+                         counts: np.ndarray) -> np.ndarray:
+        """Per-bond print-noise variance scale, conjugate-shrunk to 1.
+
+        ``lambda_j = (a0 + sum_i w_i z_i^2) / (a0 + max(n_j - 1, 0))`` with ``z`` the
+        residual standardised by the *unscaled* variance and ``a0`` prior pseudo-prints.
+        One degree of freedom per bond is charged to its fitted bond premium. Bonds
+        whose dealers quote erratically get wider noise (less trust in each print);
+        bonds with few prints stay at the liquidity-based prior."""
+        a0 = self.bond_noise_prior
+        ss = np.bincount(obs.bond, weights=w * z2_unit, minlength=self.nB)
+        lam = (a0 + ss) / (a0 + np.maximum(counts - 1, 0))
+        return np.clip(lam, 0.25, 25.0)
+
+    def obs_variance(self, h: Hyper, obs: Observations, s_hat: np.ndarray, val_day: int,
+                     counts: np.ndarray | None = None, lam_b: np.ndarray | None = None) -> np.ndarray:
         sig_p = np.where(obs.retail, h.sig_retail, h.sig_inst)
         noise = (sig_p / (np.maximum(obs.dv01, 1e-6) * s_hat)) ** 2
-        return noise + h.rho_drift * np.maximum(val_day - obs.day, 0)
+        if counts is not None:
+            noise = noise * self.liq_multiplier(h, counts[obs.bond])
+        if lam_b is not None:
+            noise = noise * lam_b[obs.bond]
+        noise = noise + (h.sig_curve_bp / s_hat) ** 2  # curve-fit error of the print's day
+        age = np.maximum(val_day - obs.day, 0).astype(float)
+        # prints older than the knot horizon load on the oldest knot: charge the issuer and
+        # sector random-walk drift accrued beyond the horizon to the print's variance
+        beyond = h.rho_issuer * np.maximum(age - self.ages_I[-1], 0) + h.q_factor * np.maximum(age - self.ages_F[-1], 0)
+        return noise + h.rho_drift * age + beyond
 
     # --------------------------------------------------------------------- fit
-    def _solve(self, X, y, prec, h):
-        mu0, lam, logdet_lam = self.prior(h)
+    def _solve(self, X, y, prec, h, w_iss=None, w_fac=None):
+        mu0, lam, logdet_lam = self.prior(h, w_iss, w_fac)
         yt = y - X @ mu0
         XtW = X.T.multiply(prec).tocsr()
         A = (lam + XtW @ X).tocsc()
@@ -281,15 +378,27 @@ class SpreadGMRF:
         y = np.log(np.maximum(obs.s_bps, LOG_SPREAD_FLOOR_BPS))
         s_hat = np.clip(np.where(obs.s_bps > LOG_SPREAD_FLOOR_BPS, obs.s_bps, 50.0), 5.0, 5000.0)
         w = np.ones(len(obs))
+        counts = np.bincount(obs.bond, minlength=self.nB) if len(obs) else np.zeros(self.nB, int)
+
+        wi = wf = None
+
+        lam_b = np.ones(self.nB)  # per-bond print-noise scale (EM, shrunk to 1)
 
         def irls(h, s_hat, w, iters):
+            nonlocal wi, wf, lam_b
             theta = fac = lml = var = None
             for _ in range(iters):
-                var = self.obs_variance(h, obs, s_hat, val_day)
-                theta, fac, lml = self._solve(X, y, w / var, h)
+                var = self.obs_variance(h, obs, s_hat, val_day, counts, lam_b)
+                theta, fac, lml = self._solve(X, y, w / var, h, wi, wf)
+                if self.nu_rw is not None:
+                    wi, wf = self.increment_weights(theta, h)
                 fitted = X @ theta
                 z2 = (y - fitted) ** 2 / var
+                if self.bond_noise_prior is not None and len(obs):
+                    lam_b = self.bond_noise_scale(obs, z2 * lam_b[obs.bond], w, counts)
                 w = (self.nu + 1.0) / (self.nu + z2)
+                if self.cap_weights:  # EM weights may only down-weight (never sharpen) a print
+                    w = np.minimum(w, 1.0)
                 s_hat = np.clip(np.exp(fitted), 5.0, 5000.0)
             return theta, fac, lml, s_hat, w, var
 
@@ -297,9 +406,9 @@ class SpreadGMRF:
         if optimize_hyper and len(obs) > 50:
             def nll(v):
                 hh = Hyper.from_vec(v)
-                var_ = self.obs_variance(hh, obs, s_hat, val_day)
+                var_ = self.obs_variance(hh, obs, s_hat, val_day, counts, lam_b)
                 try:
-                    return -self._solve(X, y, w / var_, hh)[2]
+                    return -self._solve(X, y, w / var_, hh, wi, wf)[2]
                 except (RuntimeError, np.linalg.LinAlgError):  # pragma: no cover
                     return 1e30
             res = minimize(nll, h.vec(), method="L-BFGS-B", bounds=list(zip(Hyper.LOWER, Hyper.UPPER)),
@@ -311,7 +420,10 @@ class SpreadGMRF:
             sig = np.sqrt(var)
         else:
             resid_z = sig = np.zeros(0)
-        return Posterior(theta, fac, h, val_day, len(obs), w, sig, resid_z, float(lml))
+        if self.nu_rw is not None and wi is not None:  # final solve consistent with final weights
+            theta, fac, lml = self._solve(X, y, w / var, h, wi, wf)
+        meta = {"w_issuer_increments": wi, "w_factor_increments": wf, "bond_noise_scale": lam_b}
+        return Posterior(theta, fac, h, val_day, len(obs), w, sig, resid_z, float(lml), meta, bond_counts=counts)
 
     # ----------------------------------------------------------------- predict
     def predict_rows(self, post: Posterior, statics: np.ndarray, tenor: np.ndarray,
