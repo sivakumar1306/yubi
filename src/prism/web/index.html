@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRISM · Illiquid Bond Valuation</title>
+<style>
+  :root { --bg:#0f1420; --panel:#171e2e; --line:#26304a; --text:#e6e9f0; --mute:#8a93a8;
+          --acc:#5b8cff; --b50:#5b8cff; --b80:#7aa2ff; --b90:#a5bfff; --b95:#d3defc;
+          --good:#3ecf8e; --warn:#f5b84b; --bad:#ef6461; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 22px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; letter-spacing:.3px; }
+  header .tag { color:var(--mute); font-size:12px; }
+  header .right { margin-left:auto; display:flex; gap:18px; color:var(--mute); font-size:12px; }
+  header a { color:var(--acc); }
+  main { display:grid; grid-template-columns: minmax(560px, 1.25fr) minmax(460px, 1fr); gap:16px; padding:16px 22px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .filters { display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
+  input, select, button { background:#0f1524; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; }
+  button { background:var(--acc); border-color:var(--acc); color:#fff; cursor:pointer; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { padding:5px 6px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+  th { color:var(--mute); font-weight:500; position:sticky; top:0; background:var(--panel); }
+  tbody tr { cursor:pointer; } tbody tr:hover { background:#1d2639; } tr.sel { background:#22304d !important; }
+  .scroll { max-height:calc(100vh - 170px); overflow:auto; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; border:1px solid var(--line); color:var(--mute); }
+  .grade { font-weight:700; font-size:22px; width:44px; height:44px; border-radius:10px; display:flex; align-items:center; justify-content:center; }
+  .gA{background:#173b2c;color:var(--good)} .gB{background:#24331a;color:#a6d86b} .gC{background:#3a3015;color:var(--warn)} .gD{background:#3d1d1f;color:var(--bad)}
+  .kpis { display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; margin:12px 0; }
+  .kpi { background:#121929; border:1px solid var(--line); border-radius:8px; padding:9px 10px; }
+  .kpi .l { color:var(--mute); font-size:11px; text-transform:uppercase; letter-spacing:.5px; }
+  .kpi .v { font-size:19px; font-weight:600; margin-top:2px; }
+  h3 { margin:16px 0 8px; font-size:13px; color:var(--mute); font-weight:600; text-transform:uppercase; letter-spacing:.6px; }
+  .muted { color:var(--mute); } .row { display:flex; gap:12px; align-items:center; }
+  svg text { fill:var(--mute); font-size:11px; }
+  svg.viz { width:100%; max-width:560px; height:auto; display:block; }
+  .form { display:grid; grid-template-columns: repeat(4, 1fr); gap:8px; }
+  .form label { font-size:11px; color:var(--mute); display:flex; flex-direction:column; gap:3px; }
+  .note { font-size:12px; color:var(--mute); margin-top:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PRISM</h1><span class="tag">Probabilistic Relative-value Inference for Sparse Markets</span>
+  <div class="right"><span id="asof">loading…</span><span id="calib"></span><a href="/report" target="_blank">Backtest report ↗</a></div>
+</header>
+<main>
+  <section class="panel">
+    <div class="filters">
+      <input id="q" placeholder="Search ISIN / issuer" size="18">
+      <select id="rating"><option value="">All ratings</option></select>
+      <select id="sector"><option value="">All sectors</option></select>
+      <select id="group"><option value="">All liquidity</option>
+        <option>0-7d</option><option>8-30d</option><option>31-90d</option><option>90d+</option><option>never</option></select>
+      <span id="count" class="muted" style="align-self:center"></span>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>Bond</th><th>Rating · Sector</th><th>Cpn</th><th>Mat.</th><th>Price</th><th>Z-sprd</th><th>90% width</th><th>Last print</th></tr></thead>
+      <tbody id="rows"></tbody></table></div>
+  </section>
+  <section class="panel" id="detail">
+    <div class="muted">Select a bond to see its valuation, calibrated price bands and spread attribution.</div>
+  </section>
+  <section class="panel" style="grid-column: 1 / -1">
+    <h3 style="margin-top:0">Price a new issue / unseen bond</h3>
+    <div class="form">
+      <label>Issuer id (existing borrows strength)<input id="ts_issuer" value="NEWCO"></label>
+      <label>Sector<select id="ts_sector"></select></label>
+      <label>Rating<select id="ts_rating"></select></label>
+      <label>Coupon (%)<input id="ts_coupon" type="number" step="0.05" value="8.50"></label>
+      <label>Maturity<input id="ts_mat" type="date"></label>
+      <label>Coupon freq<select id="ts_freq"><option value="1">Annual</option><option value="2">Semi-annual</option><option value="4">Quarterly</option><option value="0">Zero</option></select></label>
+      <label>Secured<select id="ts_sec"><option value="true">Yes</option><option value="false">No</option></select></label>
+      <label>Ticket<select id="ts_ticket"><option>institutional</option><option>retail</option></select></label>
+    </div>
+    <div style="margin-top:10px"><button id="ts_go">Value term sheet</button></div>
+    <div id="ts_out" style="margin-top:12px"></div>
+  </section>
+</main>
+<script>
+const RATINGS = ["AAA","AA+","AA","AA-","A+","A","A-","BBB+","BBB","BBB-"];
+const SECTORS = ["PSU","Bank","NBFC","HFC","Infra","Manufacturing","Realty","MFI"];
+const $ = id => document.getElementById(id);
+const fmt = (x, d=2) => (x===null||x===undefined||Number.isNaN(x)) ? "–" : Number(x).toFixed(d);
+let selected = null;
+
+for (const r of RATINGS) { $("rating").add(new Option(r, r)); $("ts_rating").add(new Option(r, r)); }
+for (const s of SECTORS) { $("sector").add(new Option(s, s)); $("ts_sector").add(new Option(s, s)); }
+$("ts_rating").value = "AA"; $("ts_sector").value = "NBFC";
+
+async function j(url, opt) { const r = await fetch(url, opt); if (!r.ok) throw new Error(await r.text()); return r.json(); }
+
+async function header() {
+  const h = await j("/health");
+  $("asof").textContent = `As of ${h.as_of} · ${h.bonds_valued} bonds · ${h.prints_in_window} prints in window`;
+  const m = await j("/api/model");
+  const s = m.summary && m.summary.prism_exec;
+  if (s && s["0.9"]) $("calib").textContent = `Backtest 90% band coverage: ${(100*s["0.9"].coverage).toFixed(1)}%`;
+  const d = new Date(h.as_of); d.setFullYear(d.getFullYear() + 5); $("ts_mat").value = d.toISOString().slice(0,10);
+}
+
+async function load() {
+  const p = new URLSearchParams({q:$("q").value, rating:$("rating").value, sector:$("sector").value, group:$("group").value, limit:"800"});
+  const res = await j("/api/bonds?" + p);
+  $("count").textContent = `${res.count} bonds`;
+  $("rows").innerHTML = res.items.map(r => `<tr data-id="${r.bond_id}" class="${r.bond_id===selected?'sel':''}">
+    <td>${r.bond_id}<div class="muted" style="font-size:11px">${r.issuer_id}</div></td>
+    <td>${r.rating} · ${r.sector}</td><td>${fmt(100*r.coupon,2)}</td><td>${r.maturity.slice(0,7)}</td>
+    <td>${fmt(r.clean_price,3)}</td><td>${fmt(r.z_spread_bps,0)}</td><td>${fmt(r.width90,2)}</td>
+    <td><span class="pill">${r.liquidity_group}</span></td></tr>`).join("");
+  for (const tr of $("rows").querySelectorAll("tr")) tr.onclick = () => { selected = tr.dataset.id; show(selected); load(); };
+}
+
+function fan(v) {
+  const iv = v.intervals, keys = ["0.95","0.9","0.8","0.5"], cols = {"0.95":"var(--b95)","0.9":"var(--b90)","0.8":"var(--b80)","0.5":"var(--b50)"};
+  const lo = iv["0.95"].price_lo, hi = iv["0.95"].price_hi, pad = (hi-lo)*0.08 + 0.05;
+  const a = lo - pad, b = hi + pad, W = 520, x = p => 20 + (p - a) / (b - a) * (W - 40);
+  let s = `<svg class="viz" viewBox="0 0 ${W} 92">`;
+  keys.forEach((k, i) => { const y = 14 + i * 6, h = 50 - i * 12;
+    s += `<rect x="${x(iv[k].price_lo)}" y="${y}" width="${Math.max(1, x(iv[k].price_hi)-x(iv[k].price_lo))}" height="${h}" rx="3" fill="${cols[k]}" opacity="0.9"/>`; });
+  s += `<line x1="${x(v.clean_price)}" x2="${x(v.clean_price)}" y1="8" y2="70" stroke="#fff" stroke-width="2"/>`;
+  s += `<text x="${x(iv["0.95"].price_lo)}" y="84" text-anchor="middle">${fmt(iv["0.95"].price_lo,2)}</text>`;
+  s += `<text x="${x(iv["0.95"].price_hi)}" y="84" text-anchor="middle">${fmt(iv["0.95"].price_hi,2)}</text>`;
+  s += `<text x="${x(v.clean_price)}" y="84" text-anchor="middle" style="fill:#fff">${fmt(v.clean_price,3)}</text></svg>`;
+  return s + `<div class="note">Nested conformal bands (50 / 80 / 90 / 95%) on clean price; ${v.ticket} ticket; liquidity regime <b>${v.liquidity_group}</b>.</div>`;
+}
+
+function decomp(v) {
+  // rating term carries the intercept (the rating-ladder base level): show it as a number,
+  // and the remaining terms as multiplicative adjustments to that base.
+  const d = v.log_spread_decomposition, base = Math.exp(d.rating);
+  const keys = Object.keys(d).filter(k => k !== "rating");
+  const mx = Math.max(...keys.map(k => Math.abs(d[k])), 0.05), W = 520, x0 = 260;
+  let s = `<div class="muted" style="margin-bottom:6px">Rating-ladder base: <b style="color:var(--text)">${fmt(base,1)} bp</b> → adjustments below → ${fmt(v.z_spread_bps,1)} bp</div>`;
+  s += `<svg class="viz" viewBox="0 0 ${W} ${keys.length*22+6}">`;
+  keys.forEach((k, i) => { const y = 4 + i * 22, w = Math.abs(d[k]) / mx * 170, pct = 100 * (Math.exp(d[k]) - 1);
+    s += `<text x="10" y="${y+14}">${k}</text>`;
+    s += `<rect x="${d[k] >= 0 ? x0 : x0 - w}" y="${y+3}" width="${Math.max(w,1)}" height="14" rx="2" fill="${d[k] >= 0 ? 'var(--warn)' : 'var(--good)'}"/>`;
+    s += `<text x="${d[k] >= 0 ? x0 + w + 6 : x0 - w - 6}" y="${y+14}" text-anchor="${d[k] >= 0 ? 'start' : 'end'}">${pct >= 0 ? '+' : ''}${fmt(pct,1)}%</text>`; });
+  s += `<line x1="${x0}" x2="${x0}" y1="0" y2="${keys.length*22+6}" stroke="var(--line)"/></svg>`;
+  return s + `<div class="note">Additive in log z-spread, i.e. multiplicative on the spread. Issuer = current point of the issuer's credit random walk; bond = bond-specific premium (zero for an unseen bond).</div>`;
+}
+
+function card(v) {
+  return `<div class="row"><div class="grade g${v.confidence_grade}">${v.confidence_grade}</div>
+    <div><div style="font-size:16px;font-weight:600">${v.bond_id} <span class="muted" style="font-weight:400">${v.issuer_id}${v.new_issuer ? ' (new issuer)' : ''}</span></div>
+    <div class="muted">${v.rating} · ${v.sector} · ${fmt(100*v.coupon,2)}% · ${v.maturity} · ${v.day_count} · f=${v.freq}</div></div></div>
+    <div class="kpis">
+      <div class="kpi"><div class="l">Clean price</div><div class="v">${fmt(v.clean_price,3)}</div></div>
+      <div class="kpi"><div class="l">YTM</div><div class="v">${fmt(100*v.ytm,3)}%</div></div>
+      <div class="kpi"><div class="l">Z-spread</div><div class="v">${fmt(v.z_spread_bps,1)} bp</div></div>
+      <div class="kpi"><div class="l">90% band</div><div class="v">±${fmt((v.intervals["0.9"].price_hi - v.intervals["0.9"].price_lo)/2,2)}</div></div>
+    </div>
+    <h3>Calibrated price bands</h3>${fan(v)}
+    <h3>Spread attribution</h3>${decomp(v)}
+    <h3>Uncertainty</h3><div class="muted">Fair-value sd ${fmt(v.sd_log_spread_fair,4)} log-pts · executable sd ${fmt(v.sd_log_spread_exec,4)} ·
+      spread DV01 ${fmt(v.spread_dv01,4)} · accrued ${fmt(v.accrued,4)} · dirty ${fmt(v.dirty_price,4)} ·
+      last print ${v.days_since_last_trade < 0 ? 'never' : v.days_since_last_trade + ' business days ago'}</div>`;
+}
+
+async function show(id) {
+  try { $("detail").innerHTML = card(await j(`/api/value/${id}`)); }
+  catch (e) { $("detail").innerHTML = `<div class="muted">${e}</div>`; }
+}
+
+$("ts_go").onclick = async () => {
+  const body = { issuer_id: $("ts_issuer").value, sector: $("ts_sector").value, rating: $("ts_rating").value,
+    coupon: Number($("ts_coupon").value) / 100, maturity: $("ts_mat").value, freq: Number($("ts_freq").value),
+    secured: $("ts_sec").value === "true", ticket: $("ts_ticket").value };
+  try { $("ts_out").innerHTML = card(await j("/api/value/term-sheet", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)})); }
+  catch (e) { $("ts_out").innerHTML = `<div class="muted">${e}</div>`; }
+};
+for (const id of ["q","rating","sector","group"]) $(id).oninput = load;
+header(); load();
+</script>
+</body>
+</html>

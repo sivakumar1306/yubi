@@ -1,0 +1,161 @@
+"""GMRF spread model: recovery, information monotonicity, robustness, determinism."""
+from datetime import date
+
+import numpy as np
+import pytest
+
+from prism.bond import RATINGS, Bond
+from prism.models.gmrf import Hyper, Observations, SpreadGMRF
+from prism.schedule import add_months
+
+SECT = ("NBFC", "Bank")
+
+
+def _universe(n_iss=30, per=4, seed=0):
+    rng = np.random.default_rng(seed)
+    bonds = []
+    for k in range(n_iss):
+        g = int(rng.integers(0, 8))
+        for j in range(per):
+            iss = date(2022, 1, 15)
+            bonds.append(Bond(f"B{k}_{j}", f"I{k}", iss, add_months(iss, 12 * int(rng.integers(3, 12))), 0.08, 1,
+                              sector=SECT[k % 2], rating=RATINGS[g], issue_size_cr=float(rng.uniform(100, 1000))))
+    return bonds
+
+
+def _obs_from_truth(model, truth_log, n_obs, val_day, rng, sd=0.02, days=60):
+    j = rng.integers(0, model.nB, n_obs)
+    d = rng.integers(val_day - days, val_day + 1, n_obs)
+    y = truth_log[j] + rng.normal(0, sd, n_obs)
+    dv01 = np.full(n_obs, 0.04)
+    s = np.exp(y)
+    # translate sd (log) into price noise for the model's delta method: sig_p = sd * dv01 * s
+    return Observations(j, d, s, dv01, np.zeros(n_obs, bool), np.full(n_obs, 5.0)), sd
+
+
+def _truth(model, rng):
+    iss_eff = rng.normal(0, 0.2, model.nI)
+    base = np.log(60) + 0.25 * model.statics[:, 0]
+    return base + iss_eff[model.bond_issuer] + rng.normal(0, 0.05, model.nB)
+
+
+def test_recovers_planted_spreads():
+    rng = np.random.default_rng(0)
+    m = SpreadGMRF(_universe(), SECT)
+    truth = _truth(m, rng)
+    obs, _ = _obs_from_truth(m, truth, 1500, 100, rng)
+    post = m.fit(obs, 100, Hyper(sig_inst=0.02 * 0.04 * 150, rho_issuer=1e-8, q_factor=1e-8, rho_drift=1e-9))
+    pr = m.predict_bonds(post, np.arange(m.nB), np.full(m.nB, 5.0))
+    err = pr["mean"] - truth
+    assert np.mean(np.abs(err)) < 0.03
+    z = err / np.sqrt(pr["var"])
+    assert 0.5 < np.std(z) < 2.0  # uncertainty on the right scale
+
+
+def test_more_information_never_increases_posterior_variance():
+    """Invariant (Gaussian conditioning): adding observations cannot increase
+    the posterior variance of any linear functional."""
+    rng = np.random.default_rng(1)
+    m = SpreadGMRF(_universe(), SECT, irls_iters=1)
+    truth = _truth(m, rng)
+    obs, _ = _obs_from_truth(m, truth, 400, 100, rng)
+    h = Hyper()
+    v_small = m.predict_bonds(m.fit(_slice(obs, 200), 100, h), np.arange(m.nB), np.full(m.nB, 5.0))["var"]
+    v_big = m.predict_bonds(m.fit(obs, 100, h), np.arange(m.nB), np.full(m.nB, 5.0))["var"]
+    assert np.all(v_big <= v_small + 1e-12)
+
+
+def _slice(o, n):
+    return Observations(*(getattr(o, f)[:n] for f in ("bond", "day", "s_bps", "dv01", "retail", "tenor")))
+
+
+def test_unseen_issuer_and_bond_have_wider_uncertainty():
+    rng = np.random.default_rng(2)
+    m = SpreadGMRF(_universe(), SECT)
+    truth = _truth(m, rng)
+    obs, _ = _obs_from_truth(m, truth, 1500, 100, rng)
+    post = m.fit(obs, 100)
+    st = m.statics[:1]
+    known = m.predict_rows(post, st, np.array([5.0]), np.array([m.bond_issuer[0]]), np.array([0]))["var"][0]
+    new_bond = m.predict_rows(post, st, np.array([5.0]), np.array([m.bond_issuer[0]]), np.array([-1]))["var"][0]
+    new_iss = m.predict_rows(post, st, np.array([5.0]), np.array([-1]), np.array([-1]))["var"][0]
+    assert known < new_bond < new_iss
+
+
+def test_no_observations_returns_prior():
+    m = SpreadGMRF(_universe(5, 2), SECT)
+    post = m.fit(Observations.empty(), 10)
+    pr = m.predict_bonds(post, np.arange(m.nB), np.full(m.nB, 5.0))
+    assert np.all(np.isfinite(pr["mean"])) and np.all(pr["var"] > 0.03)  # honest, wide uncertainty
+
+
+def test_student_t_downweights_fat_finger_prints():
+    rng = np.random.default_rng(3)
+    m = SpreadGMRF(_universe(), SECT)
+    truth = _truth(m, rng)
+    obs, _ = _obs_from_truth(m, truth, 1500, 100, rng)
+    h = Hyper(sig_inst=0.02 * 0.04 * 150)
+    clean = m.predict_bonds(m.fit(obs, 100, h), [0], [5.0])["mean"][0]
+    # inject one absurd print on bond 0 (+150% spread), the freshest print it has
+    bad = Observations(np.r_[obs.bond, [0]], np.r_[obs.day, [100]], np.r_[obs.s_bps, [np.exp(truth[0]) * 2.5]],
+                       np.r_[obs.dv01, [0.04]], np.r_[obs.retail, [False]], np.r_[obs.tenor, [5.0]])
+    post = m.fit(bad, 100, h)
+    dirty = m.predict_bonds(post, [0], [5.0])["mean"][0]
+    assert abs(dirty - clean) < 0.1  # vs log(2.5)=0.92 if the print were trusted
+    assert post.weights[-1] < 0.05
+
+
+def test_negative_and_zero_spread_prints_do_not_break_fit():
+    rng = np.random.default_rng(4)
+    m = SpreadGMRF(_universe(), SECT)
+    obs, _ = _obs_from_truth(m, _truth(m, rng), 500, 100, rng)
+    obs.s_bps[:10] = -50.0
+    obs.s_bps[10:20] = 0.0
+    post = m.fit(obs, 100)
+    assert np.all(np.isfinite(post.theta))
+
+
+def test_fit_is_deterministic_and_order_invariant():
+    rng = np.random.default_rng(5)
+    m = SpreadGMRF(_universe(), SECT)
+    obs, _ = _obs_from_truth(m, _truth(m, rng), 800, 100, rng)
+    perm = rng.permutation(len(obs))
+    obs_p = Observations(*(getattr(obs, f)[perm] for f in ("bond", "day", "s_bps", "dv01", "retail", "tenor")))
+    a = m.predict_bonds(m.fit(obs, 100), np.arange(m.nB), np.full(m.nB, 5.0))
+    b = m.predict_bonds(m.fit(obs_p, 100), np.arange(m.nB), np.full(m.nB, 5.0))
+    np.testing.assert_allclose(a["mean"], b["mean"], atol=1e-9)
+    np.testing.assert_allclose(a["var"], b["var"], atol=1e-9)
+
+
+def test_empirical_bayes_improves_marginal_likelihood():
+    rng = np.random.default_rng(6)
+    m = SpreadGMRF(_universe(), SECT)
+    obs, _ = _obs_from_truth(m, _truth(m, rng), 1200, 100, rng)
+    h0 = Hyper(tau_issuer=0.9, tau_bond=0.5)
+    p0 = m.fit(obs, 100, h0)
+    p1 = m.fit(obs, 100, h0, optimize_hyper=True)
+    assert p1.log_marginal > p0.log_marginal
+    assert 0.08 < p1.hyper.tau_issuer < 0.4  # truth 0.2
+
+
+def test_stale_prints_rolled_forward_by_sector_factor():
+    """A sector-wide widening seen in liquid bonds must move an illiquid bond
+    whose only print predates the move."""
+    rng = np.random.default_rng(7)
+    m = SpreadGMRF(_universe(), SECT, irls_iters=2)
+    truth = _truth(m, rng)
+    nbfc = np.array([s == 0 for s in m.bond_sector])
+    jump = 0.3
+    rows_b, rows_d, rows_y = [], [], []
+    for d in range(0, 101):
+        for j in range(1, m.nB):
+            if rng.random() < 0.15:
+                rows_b.append(j); rows_d.append(d)
+                rows_y.append(truth[j] + (jump if (nbfc[j] and d >= 60) else 0) + rng.normal(0, 0.02))
+    rows_b.append(0); rows_d.append(30); rows_y.append(truth[0])  # bond 0 printed once, before the move
+    n = len(rows_b)
+    obs = Observations(np.array(rows_b), np.array(rows_d), np.exp(rows_y), np.full(n, 0.04), np.zeros(n, bool), np.full(n, 5.0))
+    post = m.fit(obs, 100, Hyper(sig_inst=0.02 * 0.04 * 150, q_factor=2e-4))
+    est = m.predict_bonds(post, [0], [5.0])["mean"][0]
+    expected = truth[0] + (jump if nbfc[0] else 0.0)
+    assert abs(est - expected) < 0.08
