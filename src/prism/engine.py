@@ -22,6 +22,7 @@ import numpy as np
 
 from .bond import Bond
 from .calibration.conformal import DEFAULT_LEVELS, MondrianACI
+from .calibration.variance import PairVarianceCalibrator
 from .curve import NSSCurve, fit_betas, fit_nss
 from .models.gmrf import Hyper, Observations, Posterior, SpreadGMRF
 from .pricing import BondBook, clean_from_spread, spread_dv01, spread_from_clean
@@ -60,6 +61,12 @@ class EngineConfig:
     calib_window: int = 2000
     adaptive: bool = True
     mondrian: bool = True
+    fair_var_calibration: bool = True  # same-day print-pair recalibration of latent variance
+
+
+def one_day_step(h: Hyper) -> float:
+    """Variance of one business day of latent diffusion: sector factor + issuer credit + drift."""
+    return h.q_factor + h.rho_issuer + h.rho_drift
 
 
 @dataclass
@@ -101,6 +108,7 @@ class ValuationSnapshot:
     levels: tuple
     fit_ms: float
     pos: dict = field(default_factory=dict)  # bond idx -> row in alive
+    kappa_fair: float = 1.0  # print-pair variance calibration factor applied to var_fair
 
     # ---------------------------------------------------------------- queries
     def row(self, bond_idx: int) -> int:
@@ -167,14 +175,14 @@ class ValuationSnapshot:
         iss = np.array([model.issuer_index.get(b.issuer_id, -1)])
         pr = model.predict_rows(self.post, statics, tenor, iss, np.array([-1]))
         m = float(pr["mean"][0])
-        var_fair = float(pr["var"][0]) + (self.post.hyper.sig_curve_bp / np.exp(m)) ** 2
+        var_fair = self.kappa_fair * (float(pr["var"][0]) + (self.post.hyper.sig_curve_bp / np.exp(m)) ** 2)
         book = BondBook([b])
         fb = book.flows(np.array([0]), self.date)
         dv = float(spread_dv01(self.curve, fb, np.array([np.exp(m)]))[0])
         h = self.post.hyper
         sig = h.sig_retail if retail else h.sig_inst
         lm = float(self.model.liq_multiplier(h, np.array([0]))[0])  # never traded
-        var_exec = var_fair + h.q_factor + h.rho_drift + lm * (sig / (dv * np.exp(m))) ** 2
+        var_exec = var_fair + one_day_step(h) + lm * (sig / (dv * np.exp(m))) ** 2
         out = self._render(b, fb, m, var_fair, var_exec, dv, "never", -1,
                            {k: v[0] for k, v in pr["components"].items()}, retail)
         out["new_issuer"] = bool(iss[0] < 0)
@@ -189,6 +197,7 @@ class ValuationEngine:
         self.gbook = BondBook(gov_bonds)
         self.model = SpreadGMRF(bonds, sectors, nu=self.cfg.nu)
         groups = LIQ_GROUPS if self.cfg.mondrian else ("all",)
+        self.var_calib = PairVarianceCalibrator()
         self.calib = MondrianACI(groups, self.cfg.levels, self.cfg.calib_window, self.cfg.aci_gamma,
                                  adaptive=self.cfg.adaptive)
         self.hyper = hyper or Hyper()
@@ -260,7 +269,12 @@ class ValuationEngine:
         y = np.where(s > 0, np.log(np.maximum(s, 1e-12)), np.nan)
         m = snap.m[rows]
         # one-day-ahead: posterior + factor/drift diffusion + print noise for this ticket size
-        sd = np.sqrt(np.where(retail, snap.var_retail[rows], snap.var_inst[rows]))
+        var_exec = np.where(retail, snap.var_retail[rows], snap.var_inst[rows])
+        sd = np.sqrt(var_exec)
+        if self.cfg.fair_var_calibration:
+            step = one_day_step(snap.post.hyper)
+            self.var_calib.update(snap.day + 1, obs.bond[keep], y - m, snap.var_fair[rows] / snap.kappa_fair,
+                                  var_exec - snap.var_fair[rows] - step, step, (y - m) / sd)
         z = np.where(np.isfinite(y), np.abs(y - m) / sd, np.inf)
         gid = snap.group[rows]
         gnames = self._group_name(gid)
@@ -311,11 +325,13 @@ class ValuationEngine:
         m = pr["mean"]
         # today's curve-fit error moves the spread-equivalent of today's fair price
         var_fair = pr["var"] + (self.hyper_curve(post) / np.exp(m)) ** 2
+        kappa = self.var_calib.kappa if self.cfg.fair_var_calibration else 1.0
+        var_fair = kappa * var_fair
         fb = self.book.flows(alive, dt)
         dv = spread_dv01(curve, fb, np.exp(m))
         h = post.hyper
         s_hat = np.exp(m)
-        step = h.q_factor + h.rho_drift
+        step = one_day_step(h)
         lm = self.model.liq_multiplier(h, post.bond_counts[alive])
         lam_b = post.meta.get("bond_noise_scale")
         if lam_b is not None:
@@ -332,7 +348,7 @@ class ValuationEngine:
         t2 = time.perf_counter()
         snap = ValuationSnapshot(day, dt, curve, post, self.model, self.book, alive, m, var_fair, var_inst,
                                  var_retail, dv, gid, ds, pr["components"], quant, raw, self.cfg.levels,
-                                 (t2 - t0) * 1e3, {int(b): i for i, b in enumerate(alive)})
+                                 (t2 - t0) * 1e3, {int(b): i for i, b in enumerate(alive)}, kappa)
         with self._lock:
             self._snapshot = snap  # atomic publish
         self.timings["fit"].append(t1 - t0)

@@ -138,6 +138,7 @@ def create_app(snap: ValuationSnapshot, summary: dict | None = None, report_path
     def model_info():
         s, _ = store.get()
         return {"as_of": s.date.isoformat(), "hyper": s.post.hyper.as_dict(), "log_marginal": s.post.log_marginal,
+                "fair_variance_kappa": s.kappa_fair,
                 "conformal_quantiles": {g: {str(k): (None if not np.isfinite(v) else v) for k, v in q.items()}
                                         for g, q in s.quantiles.items()},
                 "summary": store.summary}

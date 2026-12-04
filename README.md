@@ -9,7 +9,7 @@ make run          # builds the container, simulates a market, runs the walk-forw
 ```
 
 ```bash
-make test         # 74 tests: unit, property-based (Hypothesis), invariant, adversarial, API, concurrency
+make test         # 86 tests: unit, property-based (Hypothesis), invariant, adversarial, API, concurrency
 ```
 
 ```bash
@@ -28,7 +28,7 @@ Without Docker (Python ≥ 3.11): `pip install --no-deps -r requirements.lock &&
 
 | Method | MAE vs next print (px) | MAE vs latent fair value (px) | 90% coverage | 90% width (px) | Interval score ↓ |
 |---|---|---|---|---|---|
-| **PRISM** | **0.198** | **0.354** | **0.899** | **0.83** | **1.67** |
+| **PRISM** | **0.198** | **0.354** | **0.899** | **0.81** | **1.64** |
 | Last-trade carry (desk practice) | 0.335 | 0.859 | 0.899 | 4.09 | 5.07 |
 | Matrix (rating × tenor) | 0.936 | 1.809 | 0.891 | 5.98 | 7.24 |
 
@@ -38,16 +38,16 @@ Calibration ablation (same point predictions, different interval layers):
 
 | Interval layer | cov@50 | cov@80 | cov@90 | cov@95 | worst liquidity-group gap @90 | 90% cov in 30 days after shock |
 |---|---|---|---|---|---|---|
-| Bayesian posterior only | 0.475 | 0.763 | 0.863 | 0.916 | 9.4 pp | 0.823 |
-| + split conformal (global) | 0.501 | 0.798 | 0.898 | 0.948 | 5.9 pp | 0.885 |
-| + Mondrian by liquidity | 0.497 | 0.793 | 0.894 | 0.946 | 4.1 pp | 0.872 |
-| **+ ACI (PRISM)** | **0.498** | **0.799** | **0.899** | **0.949** | **1.4 pp** | **0.900** |
+| Bayesian posterior only | 0.489 | 0.777 | 0.875 | 0.926 | 8.2 pp | 0.834 |
+| + split conformal (global) | 0.502 | 0.800 | 0.899 | 0.950 | 6.4 pp | 0.886 |
+| + Mondrian by liquidity | 0.500 | 0.795 | 0.896 | 0.948 | 4.0 pp | 0.873 |
+| **+ ACI (PRISM)** | **0.499** | **0.799** | **0.899** | **0.949** | **1.8 pp** | **0.900** |
 
 Fair-value MAE (px) by liquidity regime, PRISM vs last-trade carry: 0-7d **0.08** vs 0.21 · 8-30d **0.14** vs 0.43 · 31-90d **0.22** vs 0.90 · 90d+ **0.33** vs 1.22 · never-traded **1.43** vs 2.68.
 
-90% coverage per liquidity regime, with 95% Wilson intervals: 0-7d 0.899 [0.893, 0.905] · 8-30d 0.899 [0.885, 0.911] · 31-90d 0.886 [0.856, 0.911] · 90d+ 0.896 [0.819, 0.942] · never 0.910 [0.850, 0.948]. Every interval contains 0.90, so none of the remaining gaps is statistically distinguishable from sampling noise.
+90% coverage per liquidity regime, with 95% Wilson intervals: 0-7d 0.899 [0.893, 0.905] · 8-30d 0.900 [0.886, 0.912] · 31-90d 0.886 [0.856, 0.911] · 90d+ 0.917 [0.844, 0.957] · never 0.918 [0.859, 0.954]. Every interval contains 0.90, so none of the remaining gaps is statistically distinguishable from sampling noise.
 
-Performance: pricing kernel ≈ 190–260k bonds/s, z-spread solver ≈ 190–290k bonds/s (round-trip error 2.5e-12 bp), daily posterior refit p50/p95 149/215 ms, curve refit 0.6 ms, end-to-end run ≈ 90 s.
+Performance: pricing kernel ≈ 190–260k bonds/s, z-spread solver ≈ 190–290k bonds/s (round-trip error 2.5e-12 bp), daily posterior refit p50/p95 155/229 ms, curve refit 0.6 ms, end-to-end run ≈ 90 s.
 
 ### Robustness: 6 independent markets (`python -m prism robustness`, [`docs/robustness.json`](docs/robustness.json))
 
@@ -55,13 +55,13 @@ Each seed draws a new universe, liquidity profile, set of adversarial prints and
 
 | Metric | mean ± sd | min – max |
 |---|---|---|
-| 90% coverage (next-day prints) | 0.900 ± 0.001 | 0.898 – 0.902 |
+| 90% coverage (next-day prints) | 0.900 ± 0.001 | 0.899 – 0.902 |
 | Coverage @50 / 80 / 95 | 0.500 / 0.800 / 0.950 | |
-| Worst liquidity-group gap @90 | 2.2 ± 1.1 pp | 0.9 – 3.8 pp |
-| 90% coverage in the 30 days after the shock | 0.899 ± 0.003 | 0.896 – 0.903 |
+| Worst liquidity-group gap @90 | 2.1 ± 1.1 pp | 0.9 – 4.0 pp |
+| 90% coverage in the 30 days after the shock | 0.899 ± 0.004 | 0.895 – 0.903 |
 | Fair-value MAE, PRISM vs last-trade (px) | 0.247 vs 0.764 | PRISM wins on every seed |
-| Interval score @90, PRISM vs last-trade | 1.65 vs 4.73 | PRISM wins on every seed |
-| Bayesian (pre-conformal) 90% coverage of latent truth | 0.849 ± 0.015 | 0.830 – 0.873 |
+| Interval score @90, PRISM vs last-trade | 1.64 vs 4.73 | PRISM wins on every seed |
+| Bayesian 90% coverage of latent truth (no conformal) | 0.867 ± 0.018 (was 0.849 before pair calibration) | 0.846 – 0.886 |
 
 ### What changed in v2 (fixing the model's overconfidence)
 
@@ -75,8 +75,23 @@ In v1 the model's own Bayesian 90% bands covered only ~77% of the latent fair va
 | Curve-error variance term (liquid AAA bonds had sd far below the benchmark-curve fit error) | 0.879 |
 | Drift variance for prints older than the knot horizon; per-bond noise scale λ_j (conjugate-shrunk) | 0.882 |
 | Student-t random-walk increments (EM), so jumps are not smeared across the window | ≈ 0.88, but jumps are tracked (test) |
+| **Print-pair variance calibration** (below); one-day diffusion now includes the issuer random walk | **0.910** (E[z²] = 1.01) |
 
-The remaining gap (E[z²] = 1.20) comes from the shock window and from plugging in point estimates of the hyper-parameters. It is reported rather than hidden. The conformal layer is what carries the guarantee on observable prints.
+**Print-pair variance calibration** (`calibration/variance.py`). Fair value is never observed, so the model's fair-value variance cannot be checked directly. But two prints of the same bond on the same day share the valuation error and have independent dealer noise:
+
+```
+E[(y1 - m)(y2 - m)] = Var(fair - m) + one-day diffusion
+```
+
+The average cross-product of same-day residuals is therefore a **model-free estimate of the true error variance** from observable data only. The noise model does not even need to be right. Its ratio to the model's own variance, κ, is tracked online with a 60-day half-life and shrunk to 1. It rescales the published fair-value variance. Only low-noise prints are used, because the log of a very noisy price carries a shared Jensen bias. On seed 7, κ = 1.55 from 4,969 pairs. Offline, the estimator matched the true inflation within about 0.1 on three markets. It also sharpens the executable bands: interval score 1.67 → 1.64.
+
+**What is still not perfect, and why.** Across 6 markets the model's own bands cover 0.867 ± 0.018 of the latent truth. On markets 4–6, pair calibration lifts it from 0.83–0.85 to 0.86–0.89. On markets 1–3 the shortfall sits where same-day pairs are rare. Seed 3 shows the pattern: 0.892 before the shock, 0.80 in the weeks after it. The errors there are sector-level biases in data-poor sectors, and the liquid bonds that pairs measure cannot reveal them. I tried four further fixes and measured each; none moved this and all were reverted:
+- Brownian-bridge variance between knots;
+- a second-order Jensen correction of log prints;
+- a per-sector volatility EM using posterior increment variances;
+- a weaker sector prior.
+
+These results are recorded rather than hidden. The guarantee on observable prints comes from the conformal layer, which holds at 0.900 ± 0.001 everywhere, including the post-shock window.
 
 ---
 
@@ -109,6 +124,7 @@ The remaining gap (E[z²] = 1.20) comes from the shock window and from plugging 
 | `market_sim.py` | Synthetic INR corporate market with known ground truth and adversarial structure |
 | `backtest.py`, `report.py`, `cli.py`, `api.py` | Evaluation, reporting, entry points, serving |
 | `robustness.py` | Multi-seed study over independent simulated markets (parallel) |
+| `calibration/variance.py` | Print-pair calibration of the latent fair-value variance |
 
 ### The model
 
@@ -149,6 +165,7 @@ The **executable** predictive variance adds one day of factor and drift diffusio
 * **Property-based (Hypothesis):** YTM ∘ price round-trip and strict monotonicity on 300 random bonds; accrued interest stays within 0 ≤ AI < coupon; day-count antisymmetry and ACT/ACT additivity.
 * **Model invariants:** adding information never increases posterior variance; uncertainty orders as unseen issuer > unseen bond > known bond; results are invariant to data order (deterministic); empirical Bayes increases the marginal likelihood; Student-t rejects fat-finger prints; negative or zero-spread prints are handled safely; a stale print rolls forward by the sector factor.
 * **v2 model components:** the knot interpolation is an exact partition of unity; the liquidity multiplier and beyond-horizon variance are monotone; the per-bond noise scale identifies an erratic dealer; Student-t random-walk increments track a sector jump that a Gaussian random walk misses by more than 3 sd.
+* **Variance calibration:** the print-pair estimator recovers the true variance scale (0.7–2.5×) under heavy-tailed or bid/ask-bounce noise; it ignores singletons, fat-fingers and very noisy prints; it adapts to a regime change; it stays bounded; the engine applies it consistently.
 * **Calibration:** the finite-sample conformal validity band; the **deterministic ACI bound** of Gibbs & Candès under an adversarial ×10 / drift / crash score sequence; Mondrian conformal fixes an under-covered regime; bands are nested.
 * **System:** out-of-sample coverage matches the nominal level, bands are nested and contain the point estimate, PRISM beats the baselines, scoring is strictly causal, matured and unissued bonds are excluded, the snapshot survives a pickle round-trip, the API validates input (422s), and concurrent readers never see a torn snapshot.
 

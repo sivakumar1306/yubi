@@ -387,5 +387,6 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
         "hyper_eb_mean": float(np.mean(tm["hyper"]) * 1e3) if len(tm["hyper"]) else None,
     }
     out["hyper_final"] = eng.hyper.as_dict()
+    out["fair_variance_calibration"] = {"kappa_final": eng.var_calib.kappa, "pairs_used": eng.var_calib.n_pairs_total}
     out["calibrator"] = eng.calib.summary()
     return out
