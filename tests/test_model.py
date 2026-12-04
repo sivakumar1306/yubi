@@ -1,4 +1,5 @@
 """GMRF spread model: recovery, information monotonicity, robustness, determinism."""
+
 from datetime import date
 
 import numpy as np
@@ -18,8 +19,19 @@ def _universe(n_iss=30, per=4, seed=0):
         g = int(rng.integers(0, 8))
         for j in range(per):
             iss = date(2022, 1, 15)
-            bonds.append(Bond(f"B{k}_{j}", f"I{k}", iss, add_months(iss, 12 * int(rng.integers(3, 12))), 0.08, 1,
-                              sector=SECT[k % 2], rating=RATINGS[g], issue_size_cr=float(rng.uniform(100, 1000))))
+            bonds.append(
+                Bond(
+                    f"B{k}_{j}",
+                    f"I{k}",
+                    iss,
+                    add_months(iss, 12 * int(rng.integers(3, 12))),
+                    0.08,
+                    1,
+                    sector=SECT[k % 2],
+                    rating=RATINGS[g],
+                    issue_size_cr=float(rng.uniform(100, 1000)),
+                )
+            )
     return bonds
 
 
@@ -97,8 +109,14 @@ def test_student_t_downweights_fat_finger_prints():
     h = Hyper(sig_inst=0.02 * 0.04 * 150)
     clean = m.predict_bonds(m.fit(obs, 100, h), [0], [5.0])["mean"][0]
     # inject one absurd print on bond 0 (+150% spread), the freshest print it has
-    bad = Observations(np.r_[obs.bond, [0]], np.r_[obs.day, [100]], np.r_[obs.s_bps, [np.exp(truth[0]) * 2.5]],
-                       np.r_[obs.dv01, [0.04]], np.r_[obs.retail, [False]], np.r_[obs.tenor, [5.0]])
+    bad = Observations(
+        np.r_[obs.bond, [0]],
+        np.r_[obs.day, [100]],
+        np.r_[obs.s_bps, [np.exp(truth[0]) * 2.5]],
+        np.r_[obs.dv01, [0.04]],
+        np.r_[obs.retail, [False]],
+        np.r_[obs.tenor, [5.0]],
+    )
     post = m.fit(bad, 100, h)
     dirty = m.predict_bonds(post, [0], [5.0])["mean"][0]
     assert abs(dirty - clean) < 0.1  # vs log(2.5)=0.92 if the print were trusted
@@ -150,11 +168,16 @@ def test_stale_prints_rolled_forward_by_sector_factor():
     for d in range(0, 101):
         for j in range(1, m.nB):
             if rng.random() < 0.15:
-                rows_b.append(j); rows_d.append(d)
+                rows_b.append(j)
+                rows_d.append(d)
                 rows_y.append(truth[j] + (jump if (nbfc[j] and d >= 60) else 0) + rng.normal(0, 0.02))
-    rows_b.append(0); rows_d.append(30); rows_y.append(truth[0])  # bond 0 printed once, before the move
+    rows_b.append(0)
+    rows_d.append(30)
+    rows_y.append(truth[0])  # bond 0 printed once, before the move
     n = len(rows_b)
-    obs = Observations(np.array(rows_b), np.array(rows_d), np.exp(rows_y), np.full(n, 0.04), np.zeros(n, bool), np.full(n, 5.0))
+    obs = Observations(
+        np.array(rows_b), np.array(rows_d), np.exp(rows_y), np.full(n, 0.04), np.zeros(n, bool), np.full(n, 5.0)
+    )
     post = m.fit(obs, 100, Hyper(sig_inst=0.02 * 0.04 * 150, q_factor=2e-4))
     est = m.predict_bonds(post, [0], [5.0])["mean"][0]
     expected = truth[0] + (jump if nbfc[0] else 0.0)
@@ -166,6 +189,7 @@ def test_marginal_likelihood_matches_dense_gaussian():
     """The sparse closed-form log marginal likelihood used for empirical Bayes equals
     the brute-force multivariate-normal log density y ~ N(X mu0, X Lambda^-1 X' + W^-1)."""
     from scipy.stats import multivariate_normal
+
     rng = np.random.default_rng(10)
     m = SpreadGMRF(_universe(4, 2), SECT)
     obs, _ = _obs_from_truth(m, _truth(m, rng), 25, 100, rng, days=150)
@@ -185,6 +209,7 @@ def test_marginal_likelihood_matches_dense_gaussian():
 
 def test_prior_logdet_and_stacked_chains():
     from prism.models.gmrf import _chain_precision, _stacked_chains
+
     rng = np.random.default_rng(11)
     m = SpreadGMRF(_universe(3, 2), SECT)
     h = Hyper()
@@ -197,6 +222,7 @@ def test_prior_logdet_and_stacked_chains():
     blocks = [_chain_precision(5, sp[i], 2.0).toarray() for i in range(3)]
     stacked = _stacked_chains(sp, 2.0).toarray()
     from scipy.linalg import block_diag
+
     np.testing.assert_allclose(stacked, block_diag(*blocks))
 
 
@@ -217,8 +243,14 @@ def test_liquidity_multiplier_and_beyond_horizon_variance():
     h = Hyper(eta_liq=0.6)
     mult = m.liq_multiplier(h, np.array([0, 1, 5, 10, 50, 200]))
     assert np.all(np.diff(mult) < 0) and mult[3] == pytest.approx(1.0)
-    obs = Observations(np.array([0, 0, 0]), np.array([100 - 50, 100 - m.horizon, 100 - 250]), np.full(3, 120.0),
-                       np.full(3, 0.04), np.zeros(3, bool), np.full(3, 5.0))
+    obs = Observations(
+        np.array([0, 0, 0]),
+        np.array([100 - 50, 100 - m.horizon, 100 - 250]),
+        np.full(3, 120.0),
+        np.full(3, 0.04),
+        np.zeros(3, bool),
+        np.full(3, 5.0),
+    )
     v = m.obs_variance(h, obs, np.full(3, 120.0), 100)
     assert v[0] < v[1] < v[2]
     gap = v[2] - v[1]
@@ -239,9 +271,14 @@ def test_bond_noise_scale_learns_erratic_dealer():
     # give both bonds the same, large number of prints
     extra = 30
     for j, sd in ((0, 0.01), (1, 0.06)):
-        obs = Observations(np.r_[obs.bond, [j] * extra], np.r_[obs.day, rng.integers(60, 101, extra)],
-                           np.r_[obs.s_bps, np.exp(truth[j] + rng.normal(0, sd, extra))], np.r_[obs.dv01, [0.04] * extra],
-                           np.r_[obs.retail, [False] * extra], np.r_[obs.tenor, [5.0] * extra])
+        obs = Observations(
+            np.r_[obs.bond, [j] * extra],
+            np.r_[obs.day, rng.integers(60, 101, extra)],
+            np.r_[obs.s_bps, np.exp(truth[j] + rng.normal(0, sd, extra))],
+            np.r_[obs.dv01, [0.04] * extra],
+            np.r_[obs.retail, [False] * extra],
+            np.r_[obs.tenor, [5.0] * extra],
+        )
     post = m.fit(obs, 100, Hyper(sig_inst=0.02 * 0.04 * 150))
     lam = post.meta["bond_noise_scale"]
     assert lam[1] > 4 * lam[0]
@@ -268,7 +305,8 @@ def test_student_t_increments_track_a_sector_jump():
                 if quiet[j] and d >= 80:
                     continue
                 if r2.random() < 0.15:
-                    rb.append(j); rd.append(d)
+                    rb.append(j)
+                    rd.append(d)
                     ry.append(truth[j] + (0.4 if (nbfc[j] and d >= 97) else 0) + r2.normal(0, 0.02))
         n = len(rb)
         obs = Observations(np.array(rb), np.array(rd), np.exp(ry), np.full(n, 0.04), np.zeros(n, bool), np.full(n, 5.0))
@@ -277,6 +315,6 @@ def test_student_t_increments_track_a_sector_jump():
         pr = m.predict_bonds(post, idx, np.full(len(idx), 5.0))
         err = pr["mean"] - (truth[idx] + 0.4)
         res[nu_rw] = (np.mean(np.abs(err)), np.mean(np.abs(err) / np.sqrt(pr["var"])))
-    assert res[None][1] > 3.0          # Gaussian RW: confidently wrong
-    assert res[3.0][1] < 1.0           # Student-t RW: error within its own uncertainty
+    assert res[None][1] > 3.0  # Gaussian RW: confidently wrong
+    assert res[3.0][1] < 1.0  # Student-t RW: error within its own uncertainty
     assert res[3.0][0] < 0.25 * res[None][0]

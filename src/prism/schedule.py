@@ -4,6 +4,7 @@ Schedules are generated *backwards* from maturity, which is the market conventio
 any irregular period ends up as a front stub. A front stub shorter than
 ``MIN_STUB_DAYS`` is merged into the following period (long first coupon).
 """
+
 from __future__ import annotations
 
 import calendar

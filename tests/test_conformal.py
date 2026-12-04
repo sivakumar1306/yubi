@@ -1,5 +1,7 @@
 """Calibration invariants: finite-sample conformal validity and the ACI bound."""
+
 import math
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -77,7 +79,7 @@ def test_quantiles_nested_and_fallbacks():
     for g in ("a", "b"):
         qs = cal.quantiles(g)
         vals = [qs[k] for k in sorted(qs)]
-        assert all(x <= y for x, y in zip(vals, vals[1:]))  # nested intervals
+        assert all(x <= y for x, y in pairwise(vals))  # nested intervals
     assert cal.nest({0.5: 2.0, 0.9: 1.0}) == {0.5: 2.0, 0.9: 2.0}
 
 

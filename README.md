@@ -16,6 +16,12 @@ make test         # 86 tests: unit, property-based (Hypothesis), invariant, adve
 make serve        # analyst dashboard + REST API at http://localhost:8000 (after `make run`)
 ```
 
+```bash
+make lint         # ruff: pyflakes, bugbear, pycodestyle, import order, formatting (clean)
+```
+
+CI (`.github/workflows/ci.yml`) runs lint and the full test suite on every push. It also runs the containerised one-command pipeline under a hard 180-second timeout and checks the report and 90% coverage.
+
 No time to run it? See [`docs/sample_report.html`](docs/sample_report.html) (download and open in a browser), [`docs/sample_summary.json`](docs/sample_summary.json) and the dashboard screenshot [`docs/dashboard.png`](docs/dashboard.png).
 
 Without Docker (Python ≥ 3.11): `pip install --no-deps -r requirements.lock && make local-run`.
@@ -47,7 +53,7 @@ Fair-value MAE (px) by liquidity regime, PRISM vs last-trade carry: 0-7d **0.08*
 
 90% coverage per liquidity regime, with 95% Wilson intervals: 0-7d 0.899 [0.893, 0.905] · 8-30d 0.900 [0.886, 0.912] · 31-90d 0.886 [0.856, 0.911] · 90d+ 0.917 [0.844, 0.957] · never 0.918 [0.859, 0.954]. Every interval contains 0.90, so none of the remaining gaps is statistically distinguishable from sampling noise.
 
-Performance: pricing kernel ≈ 190–260k bonds/s, z-spread solver ≈ 190–290k bonds/s (round-trip error 2.5e-12 bp), daily posterior refit p50/p95 155/229 ms, curve refit 0.6 ms, end-to-end run ≈ 90 s.
+Performance: pricing kernel ≈ 190–260k bonds/s, z-spread solver ≈ 190–290k bonds/s (round-trip error 2.5e-12 bp), daily posterior refit p50/p95 155/229 ms, curve refit 0.6 ms, end-to-end run ≈ 95–105 s (container: 1 m 48 s including start-up).
 
 ### Robustness: 6 independent markets (`python -m prism robustness`, [`docs/robustness.json`](docs/robustness.json))
 

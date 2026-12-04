@@ -11,6 +11,7 @@ Daily cycle (``on_close``), strictly causal - information at day ``d`` only:
 5. Publish an immutable :class:`ValuationSnapshot`; the reference swap is
    atomic, so concurrent readers (the API) always see a consistent state.
 """
+
 from __future__ import annotations
 
 import threading
@@ -72,6 +73,7 @@ def one_day_step(h: Hyper) -> float:
 @dataclass
 class ScoredTrades:
     """Realised prints scored against the previous day's snapshot."""
+
     day: int
     bond: np.ndarray
     group: np.ndarray
@@ -117,8 +119,19 @@ class ValuationSnapshot:
     def _q(self, group_name: str) -> dict:
         return self.quantiles[group_name] if group_name in self.quantiles else self.quantiles["all"]
 
-    def _render(self, b: Bond, fb, m: float, var_fair: float, var_exec: float, dv01: float,
-                group_name: str, days_since: int, comps: dict, retail: bool) -> dict:
+    def _render(
+        self,
+        b: Bond,
+        fb,
+        m: float,
+        var_fair: float,
+        var_exec: float,
+        dv01: float,
+        group_name: str,
+        days_since: int,
+        comps: dict,
+        retail: bool,
+    ) -> dict:
         """Shared valuation output for listed bonds and ad-hoc term sheets."""
         s_mid = float(np.exp(m))
         clean = float(clean_from_spread(self.curve, fb, np.array([s_mid]))[0])
@@ -129,9 +142,13 @@ class ValuationSnapshot:
             s_lo = float(np.exp(m - q[lv] * sd_exec))
             s_hi = float(np.exp(min(m + q[lv] * sd_exec, 12.0)))
             p_hi, p_lo = clean_from_spread(self.curve, fb, np.array([s_lo, s_hi]))
-            intervals[str(lv)] = {"price_lo": round(float(p_lo), 4), "price_hi": round(float(p_hi), 4),
-                                  "spread_lo_bps": round(s_lo, 2), "spread_hi_bps": round(s_hi, 2),
-                                  "z_quantile": None if not np.isfinite(q[lv]) else round(float(q[lv]), 4)}
+            intervals[str(lv)] = {
+                "price_lo": round(float(p_lo), 4),
+                "price_hi": round(float(p_hi), 4),
+                "spread_lo_bps": round(s_lo, 2),
+                "spread_hi_bps": round(s_hi, 2),
+                "z_quantile": None if not np.isfinite(q[lv]) else round(float(q[lv]), 4),
+            }
         try:
             ytm = b.yield_from_clean(clean, self.date)
         except ValueError:
@@ -139,15 +156,27 @@ class ValuationSnapshot:
         w90 = intervals["0.9"]["price_hi"] - intervals["0.9"]["price_lo"] if "0.9" in intervals else 0.0
         grade = "A" if w90 < 0.5 else "B" if w90 < 1.5 else "C" if w90 < 3.0 else "D"
         return {
-            "bond_id": b.bond_id, "issuer_id": b.issuer_id, "as_of": self.date.isoformat(),
-            "rating": b.rating, "sector": b.sector, "coupon": b.coupon, "maturity": b.maturity.isoformat(),
-            "freq": b.freq, "day_count": b.day_count.value,
-            "clean_price": round(clean, 4), "accrued": round(float(fb.accrued[0]), 4),
-            "dirty_price": round(clean + float(fb.accrued[0]), 4), "ytm": round(ytm, 6),
-            "z_spread_bps": round(s_mid, 2), "spread_dv01": round(float(dv01), 5),
-            "sd_log_spread_fair": round(float(np.sqrt(var_fair)), 5), "sd_log_spread_exec": round(sd_exec, 5),
-            "liquidity_group": group_name, "days_since_last_trade": int(days_since),
-            "confidence_grade": grade, "intervals": intervals,
+            "bond_id": b.bond_id,
+            "issuer_id": b.issuer_id,
+            "as_of": self.date.isoformat(),
+            "rating": b.rating,
+            "sector": b.sector,
+            "coupon": b.coupon,
+            "maturity": b.maturity.isoformat(),
+            "freq": b.freq,
+            "day_count": b.day_count.value,
+            "clean_price": round(clean, 4),
+            "accrued": round(float(fb.accrued[0]), 4),
+            "dirty_price": round(clean + float(fb.accrued[0]), 4),
+            "ytm": round(ytm, 6),
+            "z_spread_bps": round(s_mid, 2),
+            "spread_dv01": round(float(dv01), 5),
+            "sd_log_spread_fair": round(float(np.sqrt(var_fair)), 5),
+            "sd_log_spread_exec": round(sd_exec, 5),
+            "liquidity_group": group_name,
+            "days_since_last_trade": int(days_since),
+            "confidence_grade": grade,
+            "intervals": intervals,
             "log_spread_decomposition": {k: round(float(v), 5) for k, v in comps.items()},
             "ticket": "retail" if retail else "institutional",
         }
@@ -156,9 +185,18 @@ class ValuationSnapshot:
         r = self.row(bond_idx)
         fb = self.book.flows(np.array([bond_idx]), self.date)
         var_exec = self.var_retail[r] if retail else self.var_inst[r]
-        return self._render(self.book.bonds[bond_idx], fb, float(self.m[r]), float(self.var_fair[r]),
-                            float(var_exec), float(self.dv01[r]), LIQ_GROUPS[self.group[r]],
-                            int(self.days_since[r]), {k: v[r] for k, v in self.components.items()}, retail)
+        return self._render(
+            self.book.bonds[bond_idx],
+            fb,
+            float(self.m[r]),
+            float(self.var_fair[r]),
+            float(var_exec),
+            float(self.dv01[r]),
+            LIQ_GROUPS[self.group[r]],
+            int(self.days_since[r]),
+            {k: v[r] for k, v in self.components.items()},
+            retail,
+        )
 
     def value_term_sheet(self, b: Bond, retail: bool = False) -> dict:
         """Price an arbitrary (possibly never-issued) bond, e.g. a primary-market deal.
@@ -183,23 +221,31 @@ class ValuationSnapshot:
         sig = h.sig_retail if retail else h.sig_inst
         lm = float(self.model.liq_multiplier(h, np.array([0]))[0])  # never traded
         var_exec = var_fair + one_day_step(h) + lm * (sig / (dv * np.exp(m))) ** 2
-        out = self._render(b, fb, m, var_fair, var_exec, dv, "never", -1,
-                           {k: v[0] for k, v in pr["components"].items()}, retail)
+        out = self._render(
+            b, fb, m, var_fair, var_exec, dv, "never", -1, {k: v[0] for k, v in pr["components"].items()}, retail
+        )
         out["new_issuer"] = bool(iss[0] < 0)
         return out
 
 
 class ValuationEngine:
-    def __init__(self, bonds: list[Bond], gov_bonds: list[Bond], sectors: tuple[str, ...],
-                 config: EngineConfig | None = None, hyper: Hyper | None = None):
+    def __init__(
+        self,
+        bonds: list[Bond],
+        gov_bonds: list[Bond],
+        sectors: tuple[str, ...],
+        config: EngineConfig | None = None,
+        hyper: Hyper | None = None,
+    ):
         self.cfg = config or EngineConfig()
         self.book = BondBook(bonds)
         self.gbook = BondBook(gov_bonds)
         self.model = SpreadGMRF(bonds, sectors, nu=self.cfg.nu)
         groups = LIQ_GROUPS if self.cfg.mondrian else ("all",)
         self.var_calib = PairVarianceCalibrator()
-        self.calib = MondrianACI(groups, self.cfg.levels, self.cfg.calib_window, self.cfg.aci_gamma,
-                                 adaptive=self.cfg.adaptive)
+        self.calib = MondrianACI(
+            groups, self.cfg.levels, self.cfg.calib_window, self.cfg.aci_gamma, adaptive=self.cfg.adaptive
+        )
         self.hyper = hyper or Hyper()
         self._hyper_day: int | None = None
         self._obs: list[Observations] = []
@@ -220,9 +266,16 @@ class ValuationEngine:
         return np.array([LIQ_GROUPS[i] for i in gid])
 
     # ----------------------------------------------------------- daily close
-    def on_close(self, day: int, dt: date, gov_clean: np.ndarray, trade_bond: np.ndarray,
-                 trade_clean: np.ndarray, trade_retail: np.ndarray,
-                 publish: bool = True) -> tuple[ValuationSnapshot | None, ScoredTrades | None]:
+    def on_close(
+        self,
+        day: int,
+        dt: date,
+        gov_clean: np.ndarray,
+        trade_bond: np.ndarray,
+        trade_clean: np.ndarray,
+        trade_retail: np.ndarray,
+        publish: bool = True,
+    ) -> tuple[ValuationSnapshot | None, ScoredTrades | None]:
         """Process one market close. ``publish=False`` ingests data only (warm-up / catch-up)."""
         t0 = time.perf_counter()
         prev = self.curves.get(day - 1)
@@ -243,8 +296,9 @@ class ValuationEngine:
             s = spread_from_clean(curve, fb, np.asarray(trade_clean, float))
             dv = spread_dv01(curve, fb, np.maximum(s, 1.0))
             tenor = (self.book.maturity_ord[trade_bond] - dt.toordinal()) / 365.0
-            new_obs = Observations(trade_bond, np.full(len(trade_bond), day), s, dv,
-                                   np.asarray(trade_retail, bool), tenor)
+            new_obs = Observations(
+                trade_bond, np.full(len(trade_bond), day), s, dv, np.asarray(trade_retail, bool), tenor
+            )
             if self._snapshot is not None:
                 scored = self._score(new_obs, np.asarray(trade_clean, float))
             self._obs.append(new_obs)
@@ -273,8 +327,15 @@ class ValuationEngine:
         sd = np.sqrt(var_exec)
         if self.cfg.fair_var_calibration:
             step = one_day_step(snap.post.hyper)
-            self.var_calib.update(snap.day + 1, obs.bond[keep], y - m, snap.var_fair[rows] / snap.kappa_fair,
-                                  var_exec - snap.var_fair[rows] - step, step, (y - m) / sd)
+            self.var_calib.update(
+                snap.day + 1,
+                obs.bond[keep],
+                y - m,
+                snap.var_fair[rows] / snap.kappa_fair,
+                var_exec - snap.var_fair[rows] - step,
+                step,
+                (y - m) / sd,
+            )
         z = np.where(np.isfinite(y), np.abs(y - m) / sd, np.inf)
         gid = snap.group[rows]
         gnames = self._group_name(gid)
@@ -291,8 +352,10 @@ class ValuationEngine:
     def _window(self, day: int) -> Observations:
         if not self._obs:
             return Observations.empty()
-        cat = {f: np.concatenate([getattr(o, f) for o in self._obs])
-               for f in ("bond", "day", "s_bps", "dv01", "retail", "tenor")}
+        cat = {
+            f: np.concatenate([getattr(o, f) for o in self._obs])
+            for f in ("bond", "day", "s_bps", "dv01", "retail", "tenor")
+        }
         horizon = self.model.horizon
         recent = cat["day"] >= day - horizon
         # keep each bond's latest print day even if older than the window
@@ -309,8 +372,9 @@ class ValuationEngine:
     def _fit_and_publish(self, day: int, dt: date, curve: NSSCurve) -> ValuationSnapshot:
         t0 = time.perf_counter()
         obs = self._window(day)
-        reopt = (len(obs) >= self.cfg.min_obs_for_reopt and
-                 (self._hyper_day is None or day - self._hyper_day >= self.cfg.reopt_every))
+        reopt = len(obs) >= self.cfg.min_obs_for_reopt and (
+            self._hyper_day is None or day - self._hyper_day >= self.cfg.reopt_every
+        )
         post = self.model.fit(obs, day, self.hyper, optimize_hyper=reopt, max_hyper_iter=self.cfg.max_hyper_iter)
         if reopt:
             self.hyper = post.hyper
@@ -346,9 +410,29 @@ class ValuationEngine:
             raw[g] = rq
             quant[g] = {lv: min(v, Z_CAP) for lv, v in self.calib.nest(rq).items()}
         t2 = time.perf_counter()
-        snap = ValuationSnapshot(day, dt, curve, post, self.model, self.book, alive, m, var_fair, var_inst,
-                                 var_retail, dv, gid, ds, pr["components"], quant, raw, self.cfg.levels,
-                                 (t2 - t0) * 1e3, {int(b): i for i, b in enumerate(alive)}, kappa)
+        snap = ValuationSnapshot(
+            day,
+            dt,
+            curve,
+            post,
+            self.model,
+            self.book,
+            alive,
+            m,
+            var_fair,
+            var_inst,
+            var_retail,
+            dv,
+            gid,
+            ds,
+            pr["components"],
+            quant,
+            raw,
+            self.cfg.levels,
+            (t2 - t0) * 1e3,
+            {int(b): i for i, b in enumerate(alive)},
+            kappa,
+        )
         with self._lock:
             self._snapshot = snap  # atomic publish
         self.timings["fit"].append(t1 - t0)

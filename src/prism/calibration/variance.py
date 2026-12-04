@@ -23,14 +23,21 @@ so very noisy prints (short-dated, low-DV01 bonds) carry a shared Jensen bias of
 order Var(noise) / 2, which would contaminate the cross-product. Every quantity
 used is known at scoring time, so the calibration stays strictly causal.
 """
+
 from __future__ import annotations
 
 import numpy as np
 
 
 class PairVarianceCalibrator:
-    def __init__(self, halflife_days: float = 60.0, prior_pairs: float = 150.0,
-                 max_noise_sd: float = 0.08, z_clip: float = 4.0, bounds: tuple[float, float] = (0.5, 4.0)):
+    def __init__(
+        self,
+        halflife_days: float = 60.0,
+        prior_pairs: float = 150.0,
+        max_noise_sd: float = 0.08,
+        z_clip: float = 4.0,
+        bounds: tuple[float, float] = (0.5, 4.0),
+    ):
         self.decay = 0.5 ** (1.0 / halflife_days)
         self.prior_pairs = prior_pairs
         self.max_noise_sd = max_noise_sd
@@ -42,8 +49,16 @@ class PairVarianceCalibrator:
         self.n_pairs_total = 0
         self._last_day: int | None = None
 
-    def update(self, day: int, bond: np.ndarray, e: np.ndarray, var_fair: np.ndarray,
-               var_noise: np.ndarray, step: float, z: np.ndarray) -> None:
+    def update(
+        self,
+        day: int,
+        bond: np.ndarray,
+        e: np.ndarray,
+        var_fair: np.ndarray,
+        var_noise: np.ndarray,
+        step: float,
+        z: np.ndarray,
+    ) -> None:
         """Ingest one day of scored prints: residuals ``e`` against yesterday's snapshot,
         that snapshot's *model* fair variance, its print-noise variance and one-day
         diffusion ``step``. ``z`` is the normalised score, used to trim fat-fingers."""
@@ -53,8 +68,12 @@ class PairVarianceCalibrator:
             self.den *= f
             self.pairs *= f
         self._last_day = day
-        ok = (np.isfinite(e) & np.isfinite(z) & (np.abs(z) < self.z_clip)
-              & (np.sqrt(np.maximum(var_noise, 0.0)) < self.max_noise_sd))
+        ok = (
+            np.isfinite(e)
+            & np.isfinite(z)
+            & (np.abs(z) < self.z_clip)
+            & (np.sqrt(np.maximum(var_noise, 0.0)) < self.max_noise_sd)
+        )
         if ok.sum() < 2:
             return
         b, e, vf = bond[ok], e[ok], var_fair[ok]

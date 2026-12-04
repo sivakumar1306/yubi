@@ -14,6 +14,7 @@ Conventions implemented
 * ACT/ACT-ICMA - days / (frequency * days in reference period). Needs a reference
                  coupon period.
 """
+
 from __future__ import annotations
 
 import calendar

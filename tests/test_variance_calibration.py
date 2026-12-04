@@ -1,4 +1,5 @@
 """Print-pair calibration of the latent fair-value variance."""
+
 import numpy as np
 import pytest
 
@@ -16,7 +17,7 @@ def _simulate_days(cal, rng, true_kappa, days=200, bonds=60, v_model=4e-4, noise
         else:
             n = rng.choice([-1.0, 1.0], len(b)) * sd_n  # two-point bid/ask bounce
         e = fair_err + diff + n
-        var_noise = np.full(len(b), sd_n ** 2)
+        var_noise = np.full(len(b), sd_n**2)
         sd = np.sqrt(v_model + step + var_noise)
         cal.update(d, b, e, np.full(len(b), v_model), var_noise, step, e / sd)
 

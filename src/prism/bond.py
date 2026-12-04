@@ -15,11 +15,13 @@ Conventions
   fractional first period ``w = yf(settle, next) / yf(prev, next)``. Zero
   coupon bonds use annual compounding on ACT/365F time.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property, lru_cache
+from itertools import pairwise
 
 from scipy.optimize import brentq
 
@@ -83,7 +85,7 @@ class Bond:
         if self.freq == 0:
             return (0.0,)
         out = []
-        for start, end in zip(s[:-1], s[1:]):
+        for start, end in pairwise(s):
             rs, _ = self._ref_period(start, end)
             if rs == start:  # regular period
                 out.append(self.face * self.coupon / self.freq)
@@ -97,7 +99,7 @@ class Bond:
             return []
         s = self.schedule
         flows: list[tuple[date, float]] = []
-        for end, amt in zip(s[1:], self.coupon_amounts):
+        for end, amt in zip(s[1:], self.coupon_amounts, strict=True):
             if end > settle:
                 flows.append((end, amt))
         d, a = flows[-1]
@@ -143,7 +145,7 @@ class Bond:
         base = 1.0 + y / f
         if base <= 0:
             raise ValueError("yield below -frequency is undefined")
-        return sum(a / base**e for e, a in zip(ex, amts))
+        return sum(a / base**e for e, a in zip(ex, amts, strict=True))
 
     def clean_from_yield(self, y: float, settle: date) -> float:
         return self.dirty_from_yield(y, settle) - self.accrued(settle)
@@ -160,8 +162,8 @@ class Bond:
             base = 1.0 + y / f
             if base <= 0:
                 break
-            p = sum(a / base**e for e, a in zip(ex, amts))
-            dp = sum(-e * a / (f * base ** (e + 1)) for e, a in zip(ex, amts))
+            p = sum(a / base**e for e, a in zip(ex, amts, strict=True))
+            dp = sum(-e * a / (f * base ** (e + 1)) for e, a in zip(ex, amts, strict=True))
             step = (p - target) / dp
             y_new = y - step
             if abs(step) < 1e-14:

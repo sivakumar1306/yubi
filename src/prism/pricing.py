@@ -7,6 +7,7 @@ batch is then pure array arithmetic with no Python loop over cash flows.
 Z-spread convention: continuously compounded, added to the NSS zero rate,
 ``DF_spread(t) = exp(-(z(t) + s) * t)``, with ``s`` quoted in basis points.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -61,7 +62,7 @@ class BondBook:
         live = D > s_ord[:, None]
         T = np.where(live, (D - s_ord[:, None]) / 365.0, 0.0)
         CF = np.where(live, self.amts[idx], 0.0)
-        ai = np.array([self.bonds[i].accrued(s) for i, s in zip(idx, settles)])
+        ai = np.array([self.bonds[i].accrued(s) for i, s in zip(idx, settles, strict=True)])
         return FlowBatch(T, CF, ai)
 
 

@@ -3,6 +3,7 @@
 The snapshot is immutable; a reload swaps one reference under a lock, so
 in-flight requests always read one consistent snapshot (no torn reads).
 """
+
 from __future__ import annotations
 
 import json
@@ -78,11 +79,21 @@ def _listing(snap: ValuationSnapshot) -> list[dict]:
     hi = clean_from_spread(snap.curve, fb, np.exp(snap.m - q90 * sd))
     for r in rows:
         b = snap.book.bonds[snap.alive[r]]
-        out.append({"bond_id": b.bond_id, "issuer_id": b.issuer_id, "rating": b.rating, "sector": b.sector,
-                    "coupon": b.coupon, "maturity": b.maturity.isoformat(),
-                    "clean_price": round(float(mid[r]), 3), "z_spread_bps": round(float(np.exp(snap.m[r])), 1),
-                    "width90": round(float(hi[r] - lo[r]), 3), "liquidity_group": LIQ_GROUPS[snap.group[r]],
-                    "days_since_last_trade": int(snap.days_since[r])})
+        out.append(
+            {
+                "bond_id": b.bond_id,
+                "issuer_id": b.issuer_id,
+                "rating": b.rating,
+                "sector": b.sector,
+                "coupon": b.coupon,
+                "maturity": b.maturity.isoformat(),
+                "clean_price": round(float(mid[r]), 3),
+                "z_spread_bps": round(float(np.exp(snap.m[r])), 1),
+                "width90": round(float(hi[r] - lo[r]), 3),
+                "liquidity_group": LIQ_GROUPS[snap.group[r]],
+                "days_since_last_trade": int(snap.days_since[r]),
+            }
+        )
     return out
 
 
@@ -97,13 +108,17 @@ def create_app(snap: ValuationSnapshot, summary: dict | None = None, report_path
         return {"status": "ok", "as_of": s.date.isoformat(), "bonds_valued": len(lst), "prints_in_window": s.post.n_obs}
 
     @app.get("/api/bonds")
-    def bonds(q: str = "", rating: str = "", sector: str = "", group: str = "",
-              limit: int = Query(200, ge=1, le=5000)):
+    def bonds(q: str = "", rating: str = "", sector: str = "", group: str = "", limit: int = Query(200, ge=1, le=5000)):
         _, lst = store.get()
         ql = q.lower()
-        res = [r for r in lst if (not ql or ql in r["bond_id"].lower() or ql in r["issuer_id"].lower())
-               and (not rating or r["rating"] == rating) and (not sector or r["sector"] == sector)
-               and (not group or r["liquidity_group"] == group)]
+        res = [
+            r
+            for r in lst
+            if (not ql or ql in r["bond_id"].lower() or ql in r["issuer_id"].lower())
+            and (not rating or r["rating"] == rating)
+            and (not sector or r["sector"] == sector)
+            and (not group or r["liquidity_group"] == group)
+        ]
         return {"count": len(res), "items": res[:limit]}
 
     @app.get("/api/value/{bond_id}")
@@ -114,16 +129,28 @@ def create_app(snap: ValuationSnapshot, summary: dict | None = None, report_path
             raise HTTPException(404, f"bond {bond_id} not valued as of {s.date}")
         out = s.value(idx, retail=(ticket == "retail"))
         # recent prints & issuer credit path for context
-        out["issuer_credit_path"] = s.model.issuer_path(s.post, s.model.issuer_index[out["issuer_id"]]).round(5).tolist()
+        out["issuer_credit_path"] = (
+            s.model.issuer_path(s.post, s.model.issuer_index[out["issuer_id"]]).round(5).tolist()
+        )
         return out
 
     @app.post("/api/value/term-sheet")
     def value_term_sheet(ts: TermSheet):
         s, _ = store.get()
         try:
-            b = Bond(bond_id="ADHOC", issuer_id=ts.issuer_id, issue_date=s.date, maturity=ts.maturity,
-                     coupon=ts.coupon, freq=ts.freq, day_count=ts.day_count, sector=ts.sector,
-                     rating=ts.rating, secured=ts.secured, issue_size_cr=ts.issue_size_cr)
+            b = Bond(
+                bond_id="ADHOC",
+                issuer_id=ts.issuer_id,
+                issue_date=s.date,
+                maturity=ts.maturity,
+                coupon=ts.coupon,
+                freq=ts.freq,
+                day_count=ts.day_count,
+                sector=ts.sector,
+                rating=ts.rating,
+                secured=ts.secured,
+                issue_size_cr=ts.issue_size_cr,
+            )
             return s.value_term_sheet(b, retail=(ts.ticket == "retail"))
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
@@ -132,16 +159,24 @@ def create_app(snap: ValuationSnapshot, summary: dict | None = None, report_path
     def sectors():
         s, _ = store.get()
         paths = s.model.sector_factor_path(s.post)
-        return {"knot_ages_days": s.model.ages_F.tolist(), "factors": {k: v.round(5).tolist() for k, v in paths.items()}}
+        return {
+            "knot_ages_days": s.model.ages_F.tolist(),
+            "factors": {k: v.round(5).tolist() for k, v in paths.items()},
+        }
 
     @app.get("/api/model")
     def model_info():
         s, _ = store.get()
-        return {"as_of": s.date.isoformat(), "hyper": s.post.hyper.as_dict(), "log_marginal": s.post.log_marginal,
-                "fair_variance_kappa": s.kappa_fair,
-                "conformal_quantiles": {g: {str(k): (None if not np.isfinite(v) else v) for k, v in q.items()}
-                                        for g, q in s.quantiles.items()},
-                "summary": store.summary}
+        return {
+            "as_of": s.date.isoformat(),
+            "hyper": s.post.hyper.as_dict(),
+            "log_marginal": s.post.log_marginal,
+            "fair_variance_kappa": s.kappa_fair,
+            "conformal_quantiles": {
+                g: {str(k): (None if not np.isfinite(v) else v) for k, v in q.items()} for g, q in s.quantiles.items()
+            },
+            "summary": store.summary,
+        }
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard():

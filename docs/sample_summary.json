@@ -234,11 +234,11 @@
     }
   },
   "latency_ms": {
-    "daily_fit_p50": 155.2598289999878,
-    "daily_fit_p95": 228.7795309998728,
-    "predict_all_p50": 143.81842299985692,
-    "curve_fit_p50": 0.6926355000587137,
-    "hyper_eb_mean": 7899.385874666677
+    "daily_fit_p50": 153.05870000003097,
+    "daily_fit_p95": 200.37841999999273,
+    "predict_all_p50": 133.6031199999752,
+    "curve_fit_p50": 0.591162500001019,
+    "hyper_eb_mean": 7506.1831879999945
   },
   "hyper_final": {
     "tau_issuer": 0.18670162590512046,
@@ -334,13 +334,13 @@
   },
   "benchmarks": {
     "n_bonds": 20000,
-    "book_build_s": 1.71854260300006,
-    "price_throughput_bonds_per_s": 175154.56001821268,
-    "zspread_solve_throughput_bonds_per_s": 219110.29606963653,
+    "book_build_s": 1.7866221659999724,
+    "price_throughput_bonds_per_s": 222913.52859218468,
+    "zspread_solve_throughput_bonds_per_s": 204292.3477020463,
     "zspread_roundtrip_max_abs_err_bps": 2.5011104298755527e-12,
-    "scalar_ytm_solve_us": 36.03782666611248
+    "scalar_ytm_solve_us": 38.37848333319016
   },
-  "runtime_s": 95.79892765099999,
+  "runtime_s": 90.59134718100003,
   "robustness": {
     "seeds": [
       1,

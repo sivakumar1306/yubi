@@ -6,6 +6,7 @@ Each seed draws a new universe (issuers, bonds, liquidity, noise, adversarial pr
 and a new shock date, so the headline metrics are reported as mean +- sd across
 markets rather than for one lucky draw.
 """
+
 from __future__ import annotations
 
 import json
@@ -52,17 +53,28 @@ def one_seed(seed: int, days: int = 260, issuers: int = 110) -> dict:
     sim = simulate(SimConfig(seed=seed, n_issuers=issuers, n_days=days, shock_day=shock))
     res = run_backtest(sim, start_day=60)
     out = {k: float(_get(res.summary, p)) for k, p in KEYS.items()}
-    out.update(seed=seed, shock_day=shock, n_bonds=len(sim.bonds), n_scored=res.summary["n_scored_prints"],
-               runtime_s=time.perf_counter() - t0)
+    out.update(
+        seed=seed,
+        shock_day=shock,
+        n_bonds=len(sim.bonds),
+        n_scored=res.summary["n_scored_prints"],
+        runtime_s=time.perf_counter() - t0,
+    )
     return out
 
 
 def run(seeds, out_dir="artifacts", workers: int = 2) -> dict:
     with ProcessPoolExecutor(max_workers=workers) as ex:
         rows = list(ex.map(one_seed, seeds))
-    agg = {k: {"mean": float(np.mean([r[k] for r in rows])), "sd": float(np.std([r[k] for r in rows], ddof=1)),
-               "min": float(np.min([r[k] for r in rows])), "max": float(np.max([r[k] for r in rows]))}
-           for k in KEYS}
+    agg = {
+        k: {
+            "mean": float(np.mean([r[k] for r in rows])),
+            "sd": float(np.std([r[k] for r in rows], ddof=1)),
+            "min": float(np.min([r[k] for r in rows])),
+            "max": float(np.max([r[k] for r in rows])),
+        }
+        for k in KEYS
+    }
     res = {"seeds": list(seeds), "per_seed": rows, "aggregate": agg}
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     (Path(out_dir) / "robustness.json").write_text(json.dumps(res, indent=2))

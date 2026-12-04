@@ -18,6 +18,7 @@ Two layers on top of the Bayesian posterior:
 Reported intervals are nested across levels (quantiles made monotone), which
 can only widen intervals, so coverage of reported intervals is >= the ACI-tracked one.
 """
+
 from __future__ import annotations
 
 import math
@@ -52,13 +53,22 @@ class _GroupState:
 
 
 class MondrianACI:
-    def __init__(self, groups, levels=DEFAULT_LEVELS, window: int = 2000, gamma: float = 0.005,
-                 min_group: int = 40, adaptive: bool = True):
+    def __init__(
+        self,
+        groups,
+        levels=DEFAULT_LEVELS,
+        window: int = 2000,
+        gamma: float = 0.005,
+        min_group: int = 40,
+        adaptive: bool = True,
+    ):
         self.levels = tuple(sorted(levels))
         self.window, self.gamma, self.min_group, self.adaptive = window, gamma, min_group, adaptive
         self.groups = tuple(groups)
-        self.state = {g: _GroupState(deque(maxlen=window), {lv: 1.0 - lv for lv in self.levels},
-                                     {lv: [] for lv in self.levels}) for g in self.groups}
+        self.state = {
+            g: _GroupState(deque(maxlen=window), {lv: 1.0 - lv for lv in self.levels}, {lv: [] for lv in self.levels})
+            for g in self.groups
+        }
         self.pooled: deque = deque(maxlen=window)
         self._sorted_cache: dict = {}
 
@@ -114,6 +124,9 @@ class MondrianACI:
     def summary(self) -> dict:
         out = {}
         for g, st in self.state.items():
-            out[g] = {"n": st.n_seen, "alpha_t": {str(k): round(v, 5) for k, v in st.alpha_t.items()},
-                      "coverage": {str(lv): (1 - float(np.mean(e))) if e else None for lv, e in st.errs.items()}}
+            out[g] = {
+                "n": st.n_seen,
+                "alpha_t": {str(k): round(v, 5) for k, v in st.alpha_t.items()},
+                "coverage": {str(lv): (1 - float(np.mean(e))) if e else None for lv, e in st.errs.items()},
+            }
         return out

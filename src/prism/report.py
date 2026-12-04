@@ -1,4 +1,5 @@
 """Self-contained HTML backtest report (static charts embedded as base64 PNG)."""
+
 from __future__ import annotations
 
 import base64
@@ -15,12 +16,21 @@ import numpy as np  # noqa: E402
 from .engine import LIQ_GROUPS  # noqa: E402
 
 # reference categorical palette, fixed slot order (validated; see README)
-C = {"s1": "#257de0", "s2": "#f47230", "s3": "#00b894", "s4": "#f2a600",
-     "text": "#191919", "mute": "#666666", "grid": "#e6e6e6"}
-ABL = [("gaussian", "Bayesian only (no conformal)", C["s2"]),
-       ("split_global", "Split conformal (global)", C["s4"]),
-       ("mondrian", "Mondrian conformal", C["s3"]),
-       ("mondrian_aci", "Mondrian + ACI (PRISM)", C["s1"])]
+C = {
+    "s1": "#257de0",
+    "s2": "#f47230",
+    "s3": "#00b894",
+    "s4": "#f2a600",
+    "text": "#191919",
+    "mute": "#666666",
+    "grid": "#e6e6e6",
+}
+ABL = [
+    ("gaussian", "Bayesian only (no conformal)", C["s2"]),
+    ("split_global", "Split conformal (global)", C["s4"]),
+    ("mondrian", "Mondrian conformal", C["s3"]),
+    ("mondrian_aci", "Mondrian + ACI (PRISM)", C["s1"]),
+]
 METH = [("prism", "PRISM", C["s1"]), ("last_trade", "Last-trade carry", C["s2"]), ("matrix", "Matrix pricing", C["s3"])]
 
 
@@ -45,7 +55,7 @@ def _png(fig) -> str:
 
 
 def charts(res, sim) -> dict[str, str]:
-    t, f, s = res.trades, res.fair, res.summary
+    t, s = res.trades, res.summary
     ev = t["day"] >= s["eval_from_day"]
     out = {}
     levels = [0.5, 0.8, 0.9, 0.95]
@@ -70,9 +80,20 @@ def charts(res, sim) -> dict[str, str]:
         ax.bar(xs + (i - 1.5) * width, vals, width * 0.9, color=col, label=lab)
         if key == "mondrian_aci":  # 95% Wilson interval: is the gap statistically real?
             from .backtest import wilson
+
             ci = [wilson(int(t[f"abl_{key}_0.9"][ev][g == gi].sum()), int((g == gi).sum())) for gi in xs]
-            ax.errorbar(xs + (i - 1.5) * width, vals, yerr=[[v - c[0] for v, c in zip(vals, ci)],
-                        [c[1] - v for v, c in zip(vals, ci)]], fmt="none", ecolor=C["text"], elinewidth=1, capsize=3)
+            ax.errorbar(
+                xs + (i - 1.5) * width,
+                vals,
+                yerr=[
+                    [v - c[0] for v, c in zip(vals, ci, strict=True)],
+                    [c[1] - v for v, c in zip(vals, ci, strict=True)],
+                ],
+                fmt="none",
+                ecolor=C["text"],
+                elinewidth=1,
+                capsize=3,
+            )
     ax.axhline(0.9, color=C["text"], lw=1, ls="--")
     ax.set_xticks(xs, [f"{n}\n(n={int((g == i).sum())})" for i, n in enumerate(LIQ_GROUPS)])
     ax.set_ylim(0.4, 1.0)
@@ -88,8 +109,13 @@ def charts(res, sim) -> dict[str, str]:
         daily = np.array([v[t["day"] == d].mean() for d in days])
         n = np.array([(t["day"] == d).sum() for d in days])
         k = 15
-        roll = np.array([np.sum(daily[max(0, i - k + 1):i + 1] * n[max(0, i - k + 1):i + 1]) /
-                         np.sum(n[max(0, i - k + 1):i + 1]) for i in range(len(days))])
+        roll = np.array(
+            [
+                np.sum(daily[max(0, i - k + 1) : i + 1] * n[max(0, i - k + 1) : i + 1])
+                / np.sum(n[max(0, i - k + 1) : i + 1])
+                for i in range(len(days))
+            ]
+        )
         ax.plot(days, roll, lw=2, color=col, label=lab)
     if sim.config.shock_day is not None:
         ax.axvline(sim.config.shock_day, color=C["text"], lw=1, ls=":")
@@ -117,15 +143,28 @@ def charts(res, sim) -> dict[str, str]:
     ex = res.example
     if ex.get("day"):
         fig, ax = plt.subplots(figsize=(8.5, 3.6))
-        d = np.array(ex["day"]); m = np.array(ex["m"]); sd = np.array(ex["sd"])
+        d = np.array(ex["day"])
+        m = np.array(ex["m"])
+        sd = np.array(ex["sd"])
         q = np.array(ex.get("q90", [1.645] * len(d)))
         q = np.where(np.isfinite(q), q, 4.0)
-        ax.fill_between(d, np.exp(m - q * sd), np.exp(m + q * sd), color=C["s1"], alpha=0.18, lw=0, label="PRISM 90% band")
+        ax.fill_between(
+            d, np.exp(m - q * sd), np.exp(m + q * sd), color=C["s1"], alpha=0.18, lw=0, label="PRISM 90% band"
+        )
         ax.plot(d, np.exp(m), color=C["s1"], lw=2, label="PRISM estimate")
         ax.plot(d, np.exp(np.array(ex["truth"])), color=C["text"], lw=1.2, ls="--", label="Latent fair spread (sim)")
         sel = t["bond"] == ex["bond"]
         if sel.any():
-            ax.scatter(t["day"][sel], np.exp(t["y"][sel]), s=36, color=C["s2"], edgecolor="white", lw=1.5, zorder=5, label="Prints")
+            ax.scatter(
+                t["day"][sel],
+                np.exp(t["y"][sel]),
+                s=36,
+                color=C["s2"],
+                edgecolor="white",
+                lw=1.5,
+                zorder=5,
+                label="Prints",
+            )
         if sim.config.shock_day is not None:
             ax.axvline(sim.config.shock_day, color=C["mute"], lw=1, ls=":")
         _style(ax, f"Illiquid bond {ex['bond_id']}: estimate, band and sparse prints", "Business day", "Z-spread (bps)")
@@ -134,6 +173,7 @@ def charts(res, sim) -> dict[str, str]:
 
     # 6. PIT histogram
     from scipy.stats import norm
+
     okp = ev & np.isfinite(t["y"]) & (t["flag"] == 0)
     u = norm.cdf((t["y"][okp] - t["m"][okp]) / t["sd"][okp])
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
@@ -178,38 +218,94 @@ def render_html(res, sim, runtime_s: float) -> str:
     ch = charts(res, sim)
     img = lambda k: f'<img src="data:image/png;base64,{ch[k]}">' if k in ch else ""  # noqa: E731
     ec = s["exec_comparison"]
-    t1 = _tbl([[n, _p(ec[k]["mae_px"]), _p(ec[k]["median_ae_px"]), _p(ec[k]["mae_spread_bps"], 1),
-                _p(ec[k]["cov90"]), _p(ec[k]["width90_px"]), _p(ec[k]["interval_score90"])] for k, n, _ in METH],
-              ["Method", "MAE (px)", "Median AE (px)", "MAE (bps)", "90% coverage", "90% width (px)", "Interval score"])
+    t1 = _tbl(
+        [
+            [
+                n,
+                _p(ec[k]["mae_px"]),
+                _p(ec[k]["median_ae_px"]),
+                _p(ec[k]["mae_spread_bps"], 1),
+                _p(ec[k]["cov90"]),
+                _p(ec[k]["width90_px"]),
+                _p(ec[k]["interval_score90"]),
+            ]
+            for k, n, _ in METH
+        ],
+        ["Method", "MAE (px)", "Median AE (px)", "MAE (bps)", "90% coverage", "90% width (px)", "Interval score"],
+    )
     fv = s["fair_value"]
-    t2 = _tbl([[n, _p(fv[k]["mae_log_spread"], 4), _p(fv[k]["mae_px"]), _p(fv[k]["rmse_px"])] for k, n, _ in METH],
-              ["Method", "MAE log-spread", "MAE px", "RMSE px"])
+    t2 = _tbl(
+        [[n, _p(fv[k]["mae_log_spread"], 4), _p(fv[k]["mae_px"]), _p(fv[k]["rmse_px"])] for k, n, _ in METH],
+        ["Method", "MAE log-spread", "MAE px", "RMSE px"],
+    )
     ab = s["calibration_ablation"]
-    t3 = _tbl([[lab] + [_p(ab[k][str(l)]) for l in (0.5, 0.8, 0.9, 0.95)] + [_p(ab[k]["worst_group_abs_gap90"]),
-               _p(s.get("shock_window_cov90", {}).get(k))] for k, lab, _ in ABL],
-              ["Interval layer", "50%", "80%", "90%", "95%", "Worst-group |gap| @90", "Shock window @90"])
+    t3 = _tbl(
+        [
+            [lab]
+            + [_p(ab[k][str(lv)]) for lv in (0.5, 0.8, 0.9, 0.95)]
+            + [_p(ab[k]["worst_group_abs_gap90"]), _p(s.get("shock_window_cov90", {}).get(k))]
+            for k, lab, _ in ABL
+        ],
+        ["Interval layer", "50%", "80%", "90%", "95%", "Worst-group |gap| @90", "Shock window @90"],
+    )
     eg = s["exec_by_group"]
-    t4 = _tbl([[g, v["n"], _p(v["prism_cov90"]), f"[{_p(v['prism_cov90_ci95'][0])}, {_p(v['prism_cov90_ci95'][1])}]",
-                _p(v["prism_width90"]), _p(v["prism_mae_px"]), _p(v["lt_mae_px"]), _p(v["mx_mae_px"])] for g, v in eg.items()],
-              ["Regime", "n prints", "PRISM cov90", "95% CI (Wilson)", "PRISM width90", "PRISM MAE", "Last-trade MAE",
-               "Matrix MAE"])
+    t4 = _tbl(
+        [
+            [
+                g,
+                v["n"],
+                _p(v["prism_cov90"]),
+                f"[{_p(v['prism_cov90_ci95'][0])}, {_p(v['prism_cov90_ci95'][1])}]",
+                _p(v["prism_width90"]),
+                _p(v["prism_mae_px"]),
+                _p(v["lt_mae_px"]),
+                _p(v["mx_mae_px"]),
+            ]
+            for g, v in eg.items()
+        ],
+        [
+            "Regime",
+            "n prints",
+            "PRISM cov90",
+            "95% CI (Wilson)",
+            "PRISM width90",
+            "PRISM MAE",
+            "Last-trade MAE",
+            "Matrix MAE",
+        ],
+    )
     bc = fv["prism"].get("bayes_coverage", {})
-    t5 = _tbl([["Bayesian posterior (latent truth)"] + [_p(bc.get(str(l))) for l in (0.5, 0.8, 0.9, 0.95)]
-               + [_p(fv["prism"].get("mean_sq_std_error"))]],
-              ["Band", "50%", "80%", "90%", "95%", "E[z^2] (ideal 1)"])
+    t5 = _tbl(
+        [
+            ["Bayesian posterior (latent truth)"]
+            + [_p(bc.get(str(lv))) for lv in (0.5, 0.8, 0.9, 0.95)]
+            + [_p(fv["prism"].get("mean_sq_std_error"))]
+        ],
+        ["Band", "50%", "80%", "90%", "95%", "E[z^2] (ideal 1)"],
+    )
     rob = s.get("robustness")
     t6 = ""
     if rob:
         ag = rob["aggregate"]
-        names = [("cov90", "90% band coverage (next-day prints)"), ("worst_group_gap90", "Worst liquidity-group gap @90"),
-                 ("shock_cov90", "90% coverage, 30d after shock"), ("bayes_fair_cov90", "Bayesian 90% coverage of latent truth"),
-                 ("fair_mae_px", "PRISM fair-value MAE (px)"), ("lt_fair_mae_px", "Last-trade fair-value MAE (px)"),
-                 ("is90", "PRISM interval score @90"), ("lt_is90", "Last-trade interval score @90")]
-        t6 = (f"<h2>7. Robustness across {len(rob['seeds'])} independent markets</h2>"
-              + _tbl([[lab, _p(ag[k]["mean"]), _p(ag[k]["sd"]), _p(ag[k]["min"]), _p(ag[k]["max"])] for k, lab in names],
-                     ["Metric", "mean", "sd", "min", "max"])
-              + "<p class=\"m\">Each seed draws a new universe, liquidity profile, adversarial prints and shock date "
-                "(<code>python -m prism robustness</code>).</p>")
+        names = [
+            ("cov90", "90% band coverage (next-day prints)"),
+            ("worst_group_gap90", "Worst liquidity-group gap @90"),
+            ("shock_cov90", "90% coverage, 30d after shock"),
+            ("bayes_fair_cov90", "Bayesian 90% coverage of latent truth"),
+            ("fair_mae_px", "PRISM fair-value MAE (px)"),
+            ("lt_fair_mae_px", "Last-trade fair-value MAE (px)"),
+            ("is90", "PRISM interval score @90"),
+            ("lt_is90", "Last-trade interval score @90"),
+        ]
+        t6 = (
+            f"<h2>7. Robustness across {len(rob['seeds'])} independent markets</h2>"
+            + _tbl(
+                [[lab, _p(ag[k]["mean"]), _p(ag[k]["sd"]), _p(ag[k]["min"]), _p(ag[k]["max"])] for k, lab in names],
+                ["Metric", "mean", "sd", "min", "max"],
+            )
+            + '<p class="m">Each seed draws a new universe, liquidity profile, adversarial prints and shock date '
+            "(<code>python -m prism robustness</code>).</p>"
+        )
     lat = s["latency_ms"]
     hyper = json.dumps(s["hyper_final"], indent=1)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -221,21 +317,21 @@ th:first-child,td:first-child{{text-align:left}} th{{color:#666;font-weight:600}
 img{{max-width:100%}} .k{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}}
 .k div{{border:1px solid #e6e6e6;border-radius:8px;padding:10px}} .k b{{display:block;font-size:22px}} pre{{background:#f6f6f6;padding:10px}}</style></head><body>
 <h1>PRISM - walk-forward backtest</h1>
-<div class="m">Generated {now} · simulated INR corporate universe: {s['n_bonds']} bonds / {s['n_issuers']} issuers / {s['n_prints_total']} prints ·
-seed {sim.config.seed} · {s['n_scored_prints']} out-of-sample prints scored from day {s['eval_from_day']} · end-to-end runtime {runtime_s:.1f}s</div>
-<div class="k"><div><span class="m">90% band coverage (next-day prints)</span><b>{100*s['prism_exec']['0.9']['coverage']:.1f}%</b></div>
-<div><span class="m">Fair-value MAE vs last-trade</span><b>{fv['prism']['mae_px']:.3f} vs {fv['last_trade']['mae_px']:.3f}</b></div>
-<div><span class="m">Worst liquidity-group gap @90</span><b>{100*(ab['mondrian_aci']['worst_group_abs_gap90'] or 0):.1f} pp</b></div>
-<div><span class="m">Daily refit p50 / p95</span><b>{lat['daily_fit_p50']:.0f} / {lat['daily_fit_p95']:.0f} ms</b></div></div>
+<div class="m">Generated {now} · simulated INR corporate universe: {s["n_bonds"]} bonds / {s["n_issuers"]} issuers / {s["n_prints_total"]} prints ·
+seed {sim.config.seed} · {s["n_scored_prints"]} out-of-sample prints scored from day {s["eval_from_day"]} · end-to-end runtime {runtime_s:.1f}s</div>
+<div class="k"><div><span class="m">90% band coverage (next-day prints)</span><b>{100 * s["prism_exec"]["0.9"]["coverage"]:.1f}%</b></div>
+<div><span class="m">Fair-value MAE vs last-trade</span><b>{fv["prism"]["mae_px"]:.3f} vs {fv["last_trade"]["mae_px"]:.3f}</b></div>
+<div><span class="m">Worst liquidity-group gap @90</span><b>{100 * (ab["mondrian_aci"]["worst_group_abs_gap90"] or 0):.1f} pp</b></div>
+<div><span class="m">Daily refit p50 / p95</span><b>{lat["daily_fit_p50"]:.0f} / {lat["daily_fit_p95"]:.0f} ms</b></div></div>
 <h2>1. Accuracy on observable next-day prints</h2>{t1}
 <p class="m">Every print on day d+1 is scored against the snapshot published at the close of day d (strictly causal). Interval widths for the baselines use their own rolling split-conformal residual quantiles, so all three methods are calibrated; PRISM wins by sharpness (interval score).</p>
 <h2>2. Calibration ablation</h2>{t3}
-<div class="g">{img('reliability')}{img('group_cov')}</div>{img('rolling')}
+<div class="g">{img("reliability")}{img("group_cov")}</div>{img("rolling")}
 <p class="m">Same point predictions, different interval layers. Model-only Gaussian intervals are overconfident (misspecification: heavy-tailed, liquidity-dependent print noise). Global conformal fixes the average but not the illiquid tail; Mondrian conformal fixes per-regime coverage; ACI restores coverage after the regime break.</p>
-<h2>3. By liquidity regime</h2>{t4}<div class="g">{img('width')}{img('pit')}</div>
-<h2>4. Latent fair value (simulation-only diagnostic)</h2>{t2}{img('fair_mae')}
-<p class="m">Calibration of the Bayesian fair-value bands against the latent fair value - a quantity no real desk can observe (truth measured against the engine's fitted curve). The posterior variance is rescaled online by a factor estimated only from observable data: two prints of the same bond on the same day share the valuation error but not the print noise, so the mean cross-product of their residuals estimates the true error variance. Final factor {_p(s.get('fair_variance_calibration', {}).get('kappa_final'))} from {s.get('fair_variance_calibration', {}).get('pairs_used', 0):,} same-day pairs.</p>{t5}
-{img('example')}
-<h2>5. Adversarial prints</h2><p>{s['adversarial_prints']['n']} fat-finger / distressed prints in the evaluation window; {100*s['adversarial_prints'].get('outside_prism_95_band', float('nan')):.1f}% fall outside PRISM's 95% band (i.e. are flagged), and Student-t EM down-weights them in the fit.</p>
-<h2>6. Performance</h2><div class="g">{img('latency')}<pre>{json.dumps(lat, indent=1)}\n\nEmpirical-Bayes hyper-parameters (final):\n{hyper}</pre></div>{t6}
+<h2>3. By liquidity regime</h2>{t4}<div class="g">{img("width")}{img("pit")}</div>
+<h2>4. Latent fair value (simulation-only diagnostic)</h2>{t2}{img("fair_mae")}
+<p class="m">Calibration of the Bayesian fair-value bands against the latent fair value - a quantity no real desk can observe (truth measured against the engine's fitted curve). The posterior variance is rescaled online by a factor estimated only from observable data: two prints of the same bond on the same day share the valuation error but not the print noise, so the mean cross-product of their residuals estimates the true error variance. Final factor {_p(s.get("fair_variance_calibration", {}).get("kappa_final"))} from {s.get("fair_variance_calibration", {}).get("pairs_used", 0):,} same-day pairs.</p>{t5}
+{img("example")}
+<h2>5. Adversarial prints</h2><p>{s["adversarial_prints"]["n"]} fat-finger / distressed prints in the evaluation window; {100 * s["adversarial_prints"].get("outside_prism_95_band", float("nan")):.1f}% fall outside PRISM's 95% band (i.e. are flagged), and Student-t EM down-weights them in the fit.</p>
+<h2>6. Performance</h2><div class="g">{img("latency")}<pre>{json.dumps(lat, indent=1)}\n\nEmpirical-Bayes hyper-parameters (final):\n{hyper}</pre></div>{t6}
 </body></html>"""

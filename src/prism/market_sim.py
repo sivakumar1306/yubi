@@ -14,6 +14,7 @@ The generating process is deliberately *not* the model PRISM fits (multiplicativ
 spreads, liquidity-dependent bid/ask, issuer random walks, heavy-tailed prints),
 so backtest results measure generalisation, not self-consistency.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -28,8 +29,16 @@ from .pricing import BondBook, clean_from_spread
 from .schedule import add_months
 
 SECTORS = ("PSU", "Bank", "NBFC", "HFC", "Infra", "Manufacturing", "Realty", "MFI")
-SECTOR_MULT = {"PSU": 0.8, "Bank": 0.9, "NBFC": 1.15, "HFC": 1.2, "Infra": 1.1,
-               "Manufacturing": 1.0, "Realty": 1.35, "MFI": 1.3}
+SECTOR_MULT = {
+    "PSU": 0.8,
+    "Bank": 0.9,
+    "NBFC": 1.15,
+    "HFC": 1.2,
+    "Infra": 1.1,
+    "Manufacturing": 1.0,
+    "Realty": 1.35,
+    "MFI": 1.3,
+}
 RATING_BASE_BPS = np.array([55, 85, 110, 140, 185, 230, 290, 360, 440, 540], float)
 RATING_PROBS = np.array([0.22, 0.14, 0.14, 0.10, 0.10, 0.08, 0.07, 0.06, 0.05, 0.04])
 
@@ -118,8 +127,9 @@ def simulate(cfg: SimConfig | None = None) -> SimResult:
     for k, ten in enumerate((1.5, 2, 3, 4, 5, 7, 10, 14, 20, 30)):
         iss = cfg.start - timedelta(days=365)
         mat = add_months(cfg.start, int(round(ten * 12)))
-        gov_bonds.append(Bond(f"GS{k:02d}", "GOI", iss, mat, 0.07, 2, DayCount.THIRTY_360,
-                              sector="Sovereign", rating="AAA"))
+        gov_bonds.append(
+            Bond(f"GS{k:02d}", "GOI", iss, mat, 0.07, 2, DayCount.THIRTY_360, sector="Sovereign", rating="AAA")
+        )
 
     # ------------------------------------------------------------------ issuers
     nI = cfg.n_issuers
@@ -159,23 +169,40 @@ def simulate(cfg: SimConfig | None = None) -> SimResult:
             idx = len(bonds)
             e = rng.normal(0, 0.06)
             zsize = (np.log(size) - np.log(300)) / 0.67
-            static = (np.log(RATING_BASE_BPS[g]) + np.log(SECTOR_MULT[sector]) + iss_u[k] + e
-                      - 0.08 * secured - 0.05 * zsize)
+            static = (
+                np.log(RATING_BASE_BPS[g]) + np.log(SECTOR_MULT[sector]) + iss_u[k] + e - 0.08 * secured - 0.05 * zsize
+            )
             approx_y = 0.0715 + np.exp(static) * 1e-4 + rng.normal(0, 0.003)
             coupon = round(max(approx_y, 0.04) * 2000) / 2000  # nearest 5bp
-            bonds.append(Bond(
-                bond_id=f"INE{k:03d}{idx:04d}", issuer_id=f"ISS{k:03d}", issue_date=issue, maturity=mat,
-                coupon=coupon, freq=int(rng.choice(freq_choices, p=freq_p)),
-                day_count=dc_choices[int(rng.choice(4, p=dc_p))], sector=sector, rating=RATINGS[g],
-                secured=secured, issue_size_cr=round(size, 1)))
+            bonds.append(
+                Bond(
+                    bond_id=f"INE{k:03d}{idx:04d}",
+                    issuer_id=f"ISS{k:03d}",
+                    issue_date=issue,
+                    maturity=mat,
+                    coupon=coupon,
+                    freq=int(rng.choice(freq_choices, p=freq_p)),
+                    day_count=dc_choices[int(rng.choice(4, p=dc_p))],
+                    sector=sector,
+                    rating=RATINGS[g],
+                    secured=secured,
+                    issue_size_cr=round(size, 1),
+                )
+            )
             liq = 0.6 * iss_size[k] + 0.5 * zsize - 0.12 * g + rng.normal(0, 0.7)
-            b_iss.append(k); b_e.append(e); b_liq.append(liq); b_static.append(static)
+            b_iss.append(k)
+            b_e.append(e)
+            b_liq.append(liq)
+            b_static.append(static)
             illiq = _sigmoid(-liq)
             b_halfspr.append(0.04 + 0.22 * illiq)
             b_noise.append(0.05 + 0.18 * illiq)
     nB = len(bonds)
-    b_iss = np.array(b_iss); b_liq = np.array(b_liq); b_static = np.array(b_static)
-    b_halfspr = np.array(b_halfspr); b_noise = np.array(b_noise)
+    b_iss = np.array(b_iss)
+    b_liq = np.array(b_liq)
+    b_static = np.array(b_static)
+    b_halfspr = np.array(b_halfspr)
+    b_noise = np.array(b_noise)
     b_sector = np.array([SECTORS.index(b.sector) for b in bonds])
     b_grade = np.array([b.grade for b in bonds])
     kappa = 0.10 + 0.015 * b_grade
@@ -189,7 +216,7 @@ def simulate(cfg: SimConfig | None = None) -> SimResult:
     # ------------------------------------------------------- latent dynamics
     nS = len(SECTORS)
     F = np.zeros(nS)
-    I = np.zeros(nI)
+    iss_rw = np.zeros(nI)  # issuer credit random walk
     f_vol = np.full(nS, 0.006)
     shocked = np.array([s in cfg.shock_sectors for s in SECTORS])
     contag = np.array([s in cfg.contagion_sectors for s in SECTORS])
@@ -206,7 +233,7 @@ def simulate(cfg: SimConfig | None = None) -> SimResult:
             f_vol[shocked | contag] *= 2.0
         if d > 0:
             F += f_vol * rng.standard_normal(nS)
-            I += 0.004 * rng.standard_normal(nI)
+            iss_rw += 0.004 * rng.standard_normal(nI)
         curve = curves[d]
         # government quotes
         gfb = gbook.flows(np.arange(len(gov_bonds)), dt)
@@ -218,7 +245,7 @@ def simulate(cfg: SimConfig | None = None) -> SimResult:
         if len(idx) == 0:
             continue
         trem = (mat_ord[idx] - o) / 365.0
-        L = b_static[idx] + kappa[idx] * np.log(np.maximum(trem, 0.25) / 3.0) + F[b_sector[idx]] + I[b_iss[idx]]
+        L = b_static[idx] + kappa[idx] * np.log(np.maximum(trem, 0.25) / 3.0) + F[b_sector[idx]] + iss_rw[b_iss[idx]]
         s = np.exp(L)
         fb = book.flows(idx, dt)
         clean = clean_from_spread(curve, fb, s)
@@ -244,10 +271,20 @@ def simulate(cfg: SimConfig | None = None) -> SimResult:
                     px -= rng.uniform(1.0, 3.0)
                     flag = TRADE_DISTRESSED
                 size = rng.uniform(0.1, 0.99) if retail else float(np.exp(np.log(5) + 0.8 * rng.standard_normal()))
-                T_day.append(d); T_bond.append(j); T_px.append(px); T_size.append(size)
-                T_ret.append(retail); T_flag.append(flag)
+                T_day.append(d)
+                T_bond.append(j)
+                T_px.append(px)
+                T_size.append(size)
+                T_ret.append(retail)
+                T_flag.append(flag)
 
-    tape = TradeTape(np.array(T_day, int), np.array(T_bond, int), np.array(T_px, float),
-                     np.array(T_size, float), np.array(T_ret, bool), np.array(T_flag, int))
+    tape = TradeTape(
+        np.array(T_day, int),
+        np.array(T_bond, int),
+        np.array(T_px, float),
+        np.array(T_size, float),
+        np.array(T_ret, bool),
+        np.array(T_flag, int),
+    )
     meta = {"p_trade": p_trade, "issuer_u": iss_u, "bond_liq": b_liq, "shock_day": cfg.shock_day}
     return SimResult(cfg, dates, bonds, gov_bonds, gov_clean, tape, true_spread, fair_clean, curves, meta)

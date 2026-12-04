@@ -2,6 +2,7 @@
 
 Zero rates are continuously compounded, time in ACT/365F years.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -95,5 +96,7 @@ def fit_nss(
     lb = [0.0, -0.15, -0.3, -0.3, 0.1, 2.0]
     ub = [0.3, 0.15, 0.3, 0.3, 5.0, 30.0]
     p0 = np.clip(p0, np.array(lb) + 1e-9, np.array(ub) - 1e-9)
-    res = least_squares(resid, p0, bounds=(lb, ub), method="trf", x_scale="jac", xtol=1e-10, ftol=1e-10, gtol=1e-10, max_nfev=200)
+    res = least_squares(
+        resid, p0, bounds=(lb, ub), method="trf", x_scale="jac", xtol=1e-10, ftol=1e-10, gtol=1e-10, max_nfev=200
+    )
     return NSSCurve.from_params(res.x)

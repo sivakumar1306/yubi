@@ -1,4 +1,5 @@
 """Day counts, schedules and scalar bond math: exact parity with closed forms."""
+
 from datetime import date, timedelta
 
 import numpy as np
@@ -12,24 +13,32 @@ from prism.schedule import add_months, coupon_schedule
 
 
 # ------------------------------------------------------------------ day counts
-@pytest.mark.parametrize("d1,d2,dc,expected", [
-    (date(2024, 1, 1), date(2024, 7, 1), DayCount.ACT_365F, 182 / 365),
-    (date(2024, 1, 1), date(2024, 7, 1), DayCount.ACT_360, 182 / 360),
-    (date(2024, 1, 31), date(2024, 2, 29), DayCount.THIRTY_360, 29 / 360),   # D1 31->30; D2 stays 29
-    (date(2024, 1, 30), date(2024, 3, 31), DayCount.THIRTY_360, 60 / 360),   # D1=30 so D2 31->30
-    (date(2024, 1, 15), date(2024, 3, 31), DayCount.THIRTY_360, 76 / 360),   # D1<30 so D2 stays 31
-    (date(2024, 1, 15), date(2024, 3, 31), DayCount.THIRTY_E_360, 75 / 360),
-    (date(2023, 12, 1), date(2024, 2, 1), DayCount.ACT_ACT_ISDA, 31 / 365 + 31 / 366),
-    (date(2020, 3, 1), date(2025, 3, 1), DayCount.ACT_ACT_ISDA,
-     (date(2021, 1, 1) - date(2020, 3, 1)).days / 366 + 4 + (date(2025, 3, 1) - date(2025, 1, 1)).days / 365),
-])
+@pytest.mark.parametrize(
+    "d1,d2,dc,expected",
+    [
+        (date(2024, 1, 1), date(2024, 7, 1), DayCount.ACT_365F, 182 / 365),
+        (date(2024, 1, 1), date(2024, 7, 1), DayCount.ACT_360, 182 / 360),
+        (date(2024, 1, 31), date(2024, 2, 29), DayCount.THIRTY_360, 29 / 360),  # D1 31->30; D2 stays 29
+        (date(2024, 1, 30), date(2024, 3, 31), DayCount.THIRTY_360, 60 / 360),  # D1=30 so D2 31->30
+        (date(2024, 1, 15), date(2024, 3, 31), DayCount.THIRTY_360, 76 / 360),  # D1<30 so D2 stays 31
+        (date(2024, 1, 15), date(2024, 3, 31), DayCount.THIRTY_E_360, 75 / 360),
+        (date(2023, 12, 1), date(2024, 2, 1), DayCount.ACT_ACT_ISDA, 31 / 365 + 31 / 366),
+        (
+            date(2020, 3, 1),
+            date(2025, 3, 1),
+            DayCount.ACT_ACT_ISDA,
+            (date(2021, 1, 1) - date(2020, 3, 1)).days / 366 + 4 + (date(2025, 3, 1) - date(2025, 1, 1)).days / 365,
+        ),
+    ],
+)
 def test_day_count_known_values(d1, d2, dc, expected):
     assert year_fraction(dc, d1, d2) == pytest.approx(expected, abs=1e-15)
 
 
 def test_icma_regular_period_is_one_over_freq():
-    yf = year_fraction(DayCount.ACT_ACT_ICMA, date(2024, 1, 15), date(2024, 7, 15),
-                       date(2024, 1, 15), date(2024, 7, 15), 2)
+    yf = year_fraction(
+        DayCount.ACT_ACT_ICMA, date(2024, 1, 15), date(2024, 7, 15), date(2024, 1, 15), date(2024, 7, 15), 2
+    )
     assert yf == pytest.approx(0.5, abs=1e-15)
 
 
@@ -38,8 +47,11 @@ def test_icma_requires_reference():
         year_fraction(DayCount.ACT_ACT_ICMA, date(2024, 1, 1), date(2024, 2, 1))
 
 
-@given(st.dates(date(2000, 1, 1), date(2060, 1, 1)), st.dates(date(2000, 1, 1), date(2060, 1, 1)),
-       st.sampled_from([d for d in DayCount if d is not DayCount.ACT_ACT_ICMA]))
+@given(
+    st.dates(date(2000, 1, 1), date(2060, 1, 1)),
+    st.dates(date(2000, 1, 1), date(2060, 1, 1)),
+    st.sampled_from([d for d in DayCount if d is not DayCount.ACT_ACT_ICMA]),
+)
 def test_day_count_antisymmetric(a, b, dc):
     assert year_fraction(dc, a, b) == pytest.approx(-year_fraction(dc, b, a), abs=1e-15)
 
@@ -120,7 +132,7 @@ def test_zero_coupon():
 def test_settlement_edge_cases():
     b = Bond("X", "I", date(2024, 1, 15), date(2027, 1, 15), 0.08, 1)
     with pytest.raises(ValueError):
-        b.accrued(date(2024, 1, 1))          # before issue
+        b.accrued(date(2024, 1, 1))  # before issue
     with pytest.raises(ValueError):
         b.dirty_from_yield(0.08, date(2027, 1, 15))  # on maturity
     assert b.cashflows(date(2027, 1, 15)) == []
@@ -133,9 +145,15 @@ def test_settlement_edge_cases():
 
 
 bond_strategy = st.builds(
-    lambda iss, yrs, cpn, freq, dc: Bond("H", "I", iss, add_months(iss, 12 * yrs + (3 if freq == 0 else 0)), cpn, freq, dc),
-    st.dates(date(2015, 1, 1), date(2030, 1, 1)), st.integers(1, 30),
-    st.floats(0.0, 0.18), st.sampled_from([0, 1, 2, 4, 12]), st.sampled_from(list(DayCount)))
+    lambda iss, yrs, cpn, freq, dc: Bond(
+        "H", "I", iss, add_months(iss, 12 * yrs + (3 if freq == 0 else 0)), cpn, freq, dc
+    ),
+    st.dates(date(2015, 1, 1), date(2030, 1, 1)),
+    st.integers(1, 30),
+    st.floats(0.0, 0.18),
+    st.sampled_from([0, 1, 2, 4, 12]),
+    st.sampled_from(list(DayCount)),
+)
 
 
 @settings(max_examples=300, deadline=None)

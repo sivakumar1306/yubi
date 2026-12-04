@@ -1,7 +1,9 @@
 """End-to-end system invariants on a small simulated market (out-of-sample)."""
+
 import pickle
 import threading
 from datetime import date
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -32,7 +34,7 @@ def test_intervals_nested_and_contain_point(bt):
     _, res = bt
     t = res.trades
     lv = ("0.5", "0.8", "0.9", "0.95")
-    for a, b in zip(lv, lv[1:]):
+    for a, b in pairwise(lv):
         assert np.all(t[f"lo_{b}"] <= t[f"lo_{a}"] + 1e-9)
         assert np.all(t[f"hi_{b}"] >= t[f"hi_{a}"] - 1e-9)
     assert np.all((t["lo_0.5"] <= t["mid_px"] + 1e-9) & (t["mid_px"] <= t["hi_0.5"] + 1e-9))
@@ -98,17 +100,33 @@ def test_snapshot_pickle_roundtrip_and_api(bt):
     assert len(items) == 5
     v = c.get(f"/api/value/{items[0]['bond_id']}").json()
     iv = v["intervals"]
-    assert iv["0.95"]["price_lo"] <= iv["0.5"]["price_lo"] <= v["clean_price"] <= iv["0.5"]["price_hi"] <= iv["0.95"]["price_hi"]
+    assert (
+        iv["0.95"]["price_lo"]
+        <= iv["0.5"]["price_lo"]
+        <= v["clean_price"]
+        <= iv["0.5"]["price_hi"]
+        <= iv["0.95"]["price_hi"]
+    )
     assert abs(v["dirty_price"] - v["clean_price"] - v["accrued"]) < 1e-3
     vr = c.get(f"/api/value/{items[0]['bond_id']}", params={"ticket": "retail"}).json()
     assert vr["sd_log_spread_exec"] >= v["sd_log_spread_exec"]  # odd-lot tickets are noisier
     assert c.get("/api/value/NOPE").status_code == 404
     mat = date(snap.date.year + 5, 6, 30).isoformat()
     known_iss = sim.bonds[0].issuer_id
-    r_new = c.post("/api/value/term-sheet", json={"issuer_id": "NEWCO", "rating": "AA", "sector": "NBFC",
-                                                   "coupon": 0.085, "maturity": mat}).json()
-    r_old = c.post("/api/value/term-sheet", json={"issuer_id": known_iss, "rating": sim.bonds[0].rating,
-                                                   "sector": sim.bonds[0].sector, "coupon": 0.085, "maturity": mat}).json()
+    r_new = c.post(
+        "/api/value/term-sheet",
+        json={"issuer_id": "NEWCO", "rating": "AA", "sector": "NBFC", "coupon": 0.085, "maturity": mat},
+    ).json()
+    r_old = c.post(
+        "/api/value/term-sheet",
+        json={
+            "issuer_id": known_iss,
+            "rating": sim.bonds[0].rating,
+            "sector": sim.bonds[0].sector,
+            "coupon": 0.085,
+            "maturity": mat,
+        },
+    ).json()
     assert r_new["new_issuer"] and not r_old["new_issuer"]
     assert r_new["sd_log_spread_fair"] > r_old["sd_log_spread_fair"]
     assert c.post("/api/value/term-sheet", json={"rating": "ZZ", "maturity": mat}).status_code == 422

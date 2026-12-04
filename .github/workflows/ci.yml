@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pinned dependencies
+        run: |
+          pip install --no-deps -r requirements.lock
+          pip install ruff==0.16.9
+      - name: Lint
+        run: make lint
+      - name: Test suite
+        run: make local-test
+
+  container-end-to-end:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t prism-valuation:latest .
+      - name: One-command run (simulate, backtest, report) within the 3-minute budget
+        run: |
+          mkdir -p artifacts && chmod 777 artifacts
+          timeout 180 docker run --rm -v "$PWD/artifacts:/app/artifacts" prism-valuation:latest
+      - name: Check deliverables
+        run: |
+          test -s artifacts/report.html
+          python3 -c "import json; s = json.load(open('artifacts/summary.json')); c = s['prism_exec']['0.9']['coverage']; print('cov90', c); assert abs(c - 0.9) < 0.02"

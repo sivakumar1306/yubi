@@ -31,14 +31,15 @@ symmetric factorisation (P ~ 2.5e3, ~0.5% dense). The 9 hyper-parameters are set
 by type-II maximum likelihood (empirical Bayes) on the closed-form marginal
 likelihood, which the tests verify against a brute-force dense Gaussian density.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 import numpy as np
 from scipy import sparse
-from scipy.sparse.linalg import splu
 from scipy.optimize import minimize
+from scipy.sparse.linalg import splu
 
 from ..bond import RATINGS, Bond
 
@@ -59,8 +60,17 @@ class Hyper:
     eta_liq: float = 0.5  # elasticity of print-noise variance to bond illiquidity
     sig_curve_bp: float = 1.0  # day-to-day risk-free curve-fit error, in bp of spread
 
-    NAMES = ("tau_issuer", "tau_bond", "q_factor", "rho_drift", "sig_inst", "sig_retail", "rho_issuer", "eta_liq",
-             "sig_curve_bp")
+    NAMES = (
+        "tau_issuer",
+        "tau_bond",
+        "q_factor",
+        "rho_drift",
+        "sig_inst",
+        "sig_retail",
+        "rho_issuer",
+        "eta_liq",
+        "sig_curve_bp",
+    )
     LOWER = np.log([0.01, 0.005, 1e-7, 1e-9, 0.01, 0.01, 1e-8, 1e-3, 0.01])
     UPPER = np.log([1.5, 0.8, 5e-3, 5e-3, 3.0, 5.0, 5e-3, 3.0, 25.0])
 
@@ -100,16 +110,20 @@ class FeatureMap:
     def __init__(self, bonds: list[Bond], sectors: tuple[str, ...]):
         self.sectors = tuple(sectors)
         self.n_rating = len(RATINGS)
-        g = np.array([b.grade for b in bonds], float)
         logsize = np.log([b.issue_size_cr for b in bonds])
         self.size_mu = float(logsize.mean()) if len(bonds) else 0.0
         self.size_sd = float(logsize.std()) if len(bonds) > 1 and logsize.std() > 0 else 1.0
-        self.names = (["intercept", "grade", "grade2"] + [f"rating:{r}" for r in RATINGS]
-                      + [f"sector:{s}" for s in self.sectors]
-                      + ["logT", "logT2", "grade_x_logT", "secured", "log_size"])
+        self.names = (
+            ["intercept", "grade", "grade2"]
+            + [f"rating:{r}" for r in RATINGS]
+            + [f"sector:{s}" for s in self.sectors]
+            + ["logT", "logT2", "grade_x_logT", "secured", "log_size"]
+        )
         self.p = len(self.names)
-        groups = {"rating": [0, 1, 2] + list(range(3, 3 + self.n_rating)),
-                  "sector": list(range(3 + self.n_rating, 3 + self.n_rating + len(self.sectors)))}
+        groups = {
+            "rating": [0, 1, 2] + list(range(3, 3 + self.n_rating)),
+            "sector": list(range(3 + self.n_rating, 3 + self.n_rating + len(self.sectors))),
+        }
         o = 3 + self.n_rating + len(self.sectors)
         groups["tenor"] = [o, o + 1, o + 2]
         groups["structure"] = [o + 3, o + 4]
@@ -118,10 +132,10 @@ class FeatureMap:
         mu = np.zeros(self.p)
         mu[0], mu[1] = np.log(60.0), 0.25
         sd = np.ones(self.p)
-        sd[3:3 + self.n_rating] = 0.15  # rating dummies pooled to smooth ladder
-        sd[3 + self.n_rating:o] = 0.30  # sector effects
-        sd[o:o + 3] = 1.0
-        sd[o + 3:] = 0.5
+        sd[3 : 3 + self.n_rating] = 0.15  # rating dummies pooled to smooth ladder
+        sd[3 + self.n_rating : o] = 0.30  # sector effects
+        sd[o : o + 3] = 1.0
+        sd[o + 3 :] = 0.5
         self.prior_mu, self.prior_sd = mu, sd
 
     def static(self, bond: Bond) -> tuple[float, int, int, float, float]:
@@ -204,8 +218,7 @@ class _Factor:
 
     def __init__(self, A: sparse.csc_matrix):
         self.A = A
-        self.lu = splu(A, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
-                       options={"SymmetricMode": True})
+        self.lu = splu(A, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options={"SymmetricMode": True})
         self.logdet = float(np.log(np.abs(self.lu.U.diagonal())).sum())
 
     def solve(self, b: np.ndarray) -> np.ndarray:
@@ -219,10 +232,18 @@ class _Factor:
 
 
 class SpreadGMRF:
-    def __init__(self, bonds: list[Bond], sectors: tuple[str, ...],
-                 sector_knot_ages=SECTOR_KNOT_AGES, issuer_knot_ages=ISSUER_KNOT_AGES,
-                 nu: float = 4.0, irls_iters: int = 3, cap_weights: bool = True,
-                 nu_rw: float | None = 3.0, bond_noise_prior: float | None = 8.0):
+    def __init__(
+        self,
+        bonds: list[Bond],
+        sectors: tuple[str, ...],
+        sector_knot_ages=SECTOR_KNOT_AGES,
+        issuer_knot_ages=ISSUER_KNOT_AGES,
+        nu: float = 4.0,
+        irls_iters: int = 3,
+        cap_weights: bool = True,
+        nu_rw: float | None = 3.0,
+        bond_noise_prior: float | None = 8.0,
+    ):
         self.bonds = list(bonds)
         self.features = FeatureMap(self.bonds, sectors)
         self.sectors = self.features.sectors
@@ -268,9 +289,13 @@ class SpreadGMRF:
         # issuer random walk (dynamic issuer credit)
         i0, i1, fi = self._interp(age, self.ages_I)
         base = self.off_u + self.bond_issuer[obs.bond] * self.nKI
-        R += [rows, rows]; C += [base + i0, base + i1]; V += [1.0 - fi, fi]
+        R += [rows, rows]
+        C += [base + i0, base + i1]
+        V += [1.0 - fi, fi]
         # bond effect
-        R.append(rows); C.append(self.off_v + obs.bond); V.append(np.ones(n))
+        R.append(rows)
+        C.append(self.off_v + obs.bond)
+        V.append(np.ones(n))
         # sector factor (anchored at valuation day)
         k0, k1, frac = self._interp(age, self.ages_F)
         sec = self.bond_sector[obs.bond]
@@ -280,8 +305,9 @@ class SpreadGMRF:
         V += [1.0 - frac[ok], frac[ok]]
         return sparse.csr_matrix((np.concatenate(V), (np.concatenate(R), np.concatenate(C))), shape=(n, self.P))
 
-    def prior(self, h: Hyper, w_iss: np.ndarray | None = None, w_fac: np.ndarray | None = None
-              ) -> tuple[np.ndarray, sparse.csr_matrix, float]:
+    def prior(
+        self, h: Hyper, w_iss: np.ndarray | None = None, w_fac: np.ndarray | None = None
+    ) -> tuple[np.ndarray, sparse.csr_matrix, float]:
         """Return (mu0, Lambda sparse, logdet Lambda).
 
         ``w_iss`` (nI, nKI-1) / ``w_fac`` (nS, nK-1) are EM weights on the random-walk
@@ -293,16 +319,23 @@ class SpreadGMRF:
         iss_step = np.broadcast_to(iss_step, (self.nI, self.nKI - 1))
         f_step = self.fac_base_prec(h) * (1.0 if w_fac is None else w_fac)
         f_step = np.broadcast_to(f_step, (self.nS, self.nK - 1))
-        lam = sparse.block_diag([
-            sparse.diags(beta_prec),
-            _stacked_chains(iss_step, 1.0 / h.tau_issuer**2),
-            sparse.identity(self.nB) / h.tau_bond**2,
-            _stacked_chains(f_step, ANCHOR_PRECISION),
-        ], format="csr")
-        logdet = float(np.log(beta_prec).sum()
-                       + self.nI * np.log(1.0 / h.tau_issuer**2) + np.log(iss_step).sum()
-                       + self.nB * np.log(1.0 / h.tau_bond**2)
-                       + self.nS * np.log(ANCHOR_PRECISION) + np.log(f_step).sum())
+        lam = sparse.block_diag(
+            [
+                sparse.diags(beta_prec),
+                _stacked_chains(iss_step, 1.0 / h.tau_issuer**2),
+                sparse.identity(self.nB) / h.tau_bond**2,
+                _stacked_chains(f_step, ANCHOR_PRECISION),
+            ],
+            format="csr",
+        )
+        logdet = float(
+            np.log(beta_prec).sum()
+            + self.nI * np.log(1.0 / h.tau_issuer**2)
+            + np.log(iss_step).sum()
+            + self.nB * np.log(1.0 / h.tau_bond**2)
+            + self.nS * np.log(ANCHOR_PRECISION)
+            + np.log(f_step).sum()
+        )
         return mu0, lam, logdet
 
     def iss_base_prec(self, h: Hyper) -> np.ndarray:
@@ -313,8 +346,8 @@ class SpreadGMRF:
 
     def increment_weights(self, theta: np.ndarray, h: Hyper) -> tuple[np.ndarray, np.ndarray]:
         """Student-t EM weights for random-walk increments (capped at 1)."""
-        U = theta[self.off_u:self.off_v].reshape(self.nI, self.nKI)
-        F = theta[self.off_F:].reshape(self.nS, self.nK)
+        U = theta[self.off_u : self.off_v].reshape(self.nI, self.nKI)
+        F = theta[self.off_F :].reshape(self.nS, self.nK)
         zi = np.diff(U, axis=1) ** 2 * self.iss_base_prec(h)
         zf = np.diff(F, axis=1) ** 2 * self.fac_base_prec(h)
         nu = self.nu_rw
@@ -328,8 +361,7 @@ class SpreadGMRF:
         noise level would over-trust the few prints of illiquid bonds."""
         return np.exp(h.eta_liq * (LIQ_REF - np.log1p(np.asarray(counts, float))))
 
-    def bond_noise_scale(self, obs: Observations, z2_unit: np.ndarray, w: np.ndarray,
-                         counts: np.ndarray) -> np.ndarray:
+    def bond_noise_scale(self, obs: Observations, z2_unit: np.ndarray, w: np.ndarray, counts: np.ndarray) -> np.ndarray:
         """Per-bond print-noise variance scale, conjugate-shrunk to 1.
 
         ``lambda_j = (a0 + sum_i w_i z_i^2) / (a0 + max(n_j - 1, 0))`` with ``z`` the
@@ -342,8 +374,15 @@ class SpreadGMRF:
         lam = (a0 + ss) / (a0 + np.maximum(counts - 1, 0))
         return np.clip(lam, 0.25, 25.0)
 
-    def obs_variance(self, h: Hyper, obs: Observations, s_hat: np.ndarray, val_day: int,
-                     counts: np.ndarray | None = None, lam_b: np.ndarray | None = None) -> np.ndarray:
+    def obs_variance(
+        self,
+        h: Hyper,
+        obs: Observations,
+        s_hat: np.ndarray,
+        val_day: int,
+        counts: np.ndarray | None = None,
+        lam_b: np.ndarray | None = None,
+    ) -> np.ndarray:
         sig_p = np.where(obs.retail, h.sig_retail, h.sig_inst)
         noise = (sig_p / (np.maximum(obs.dv01, 1e-6) * s_hat)) ** 2
         if counts is not None:
@@ -371,8 +410,14 @@ class SpreadGMRF:
         lml = -0.5 * (quad + fac.logdet - logdet_lam - np.log(prec).sum() + n * np.log(2 * np.pi))
         return mu0 + delta, fac, lml
 
-    def fit(self, obs: Observations, val_day: int, hyper: Hyper | None = None,
-            optimize_hyper: bool = False, max_hyper_iter: int = 40) -> Posterior:
+    def fit(
+        self,
+        obs: Observations,
+        val_day: int,
+        hyper: Hyper | None = None,
+        optimize_hyper: bool = False,
+        max_hyper_iter: int = 40,
+    ) -> Posterior:
         h = hyper or Hyper()
         X = self.design(obs, val_day)
         y = np.log(np.maximum(obs.s_bps, LOG_SPREAD_FLOOR_BPS))
@@ -404,6 +449,7 @@ class SpreadGMRF:
 
         theta, fac, lml, s_hat, w, var = irls(h, s_hat, w, self.irls_iters)
         if optimize_hyper and len(obs) > 50:
+
             def nll(v):
                 hh = Hyper.from_vec(v)
                 var_ = self.obs_variance(hh, obs, s_hat, val_day, counts, lam_b)
@@ -411,8 +457,14 @@ class SpreadGMRF:
                     return -self._solve(X, y, w / var_, hh, wi, wf)[2]
                 except (RuntimeError, np.linalg.LinAlgError):  # pragma: no cover
                     return 1e30
-            res = minimize(nll, h.vec(), method="L-BFGS-B", bounds=list(zip(Hyper.LOWER, Hyper.UPPER)),
-                           options={"maxiter": max_hyper_iter})
+
+            res = minimize(
+                nll,
+                h.vec(),
+                method="L-BFGS-B",
+                bounds=list(zip(Hyper.LOWER, Hyper.UPPER, strict=True)),
+                options={"maxiter": max_hyper_iter},
+            )
             h = Hyper.from_vec(res.x)
             theta, fac, lml, s_hat, w, var = irls(h, s_hat, w, 2)
         if len(obs):
@@ -426,8 +478,9 @@ class SpreadGMRF:
         return Posterior(theta, fac, h, val_day, len(obs), w, sig, resid_z, float(lml), meta, bond_counts=counts)
 
     # ----------------------------------------------------------------- predict
-    def predict_rows(self, post: Posterior, statics: np.ndarray, tenor: np.ndarray,
-                     issuer_idx: np.ndarray, bond_idx: np.ndarray) -> dict:
+    def predict_rows(
+        self, post: Posterior, statics: np.ndarray, tenor: np.ndarray, issuer_idx: np.ndarray, bond_idx: np.ndarray
+    ) -> dict:
         """Posterior of the *current* log-spread for arbitrary rows.
 
         ``issuer_idx`` / ``bond_idx`` of -1 denote a new issuer / new bond: the
@@ -469,9 +522,11 @@ class SpreadGMRF:
 
     def sector_factor_path(self, post: Posterior) -> dict[str, np.ndarray]:
         """Posterior mean sector factor at each knot (age 0 == valuation day)."""
-        return {name: post.theta[self.off_F + s * self.nK: self.off_F + (s + 1) * self.nK].copy()
-                for s, name in enumerate(self.sectors)}
+        return {
+            name: post.theta[self.off_F + s * self.nK : self.off_F + (s + 1) * self.nK].copy()
+            for s, name in enumerate(self.sectors)
+        }
 
     def issuer_path(self, post: Posterior, issuer_idx: int) -> np.ndarray:
         o = self.off_u + issuer_idx * self.nKI
-        return post.theta[o:o + self.nKI].copy()
+        return post.theta[o : o + self.nKI].copy()

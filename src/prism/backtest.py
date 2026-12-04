@@ -14,6 +14,7 @@ Competing methods share identical inputs:
 Calibration ablation (same predictions, different interval layers) is computed
 from the realised scores with shadow calibrators, at zero extra model cost.
 """
+
 from __future__ import annotations
 
 import time
@@ -60,7 +61,7 @@ class _Baselines:
     def ingest(self, day, ordinal, bond, s_bps):
         ok = s_bps > 0
         y = np.log(np.maximum(s_bps, 1e-9))
-        for b, yy, o in zip(bond, y, ok):
+        for b, yy, o in zip(bond, y, ok, strict=True):
             if o:
                 self.last_y[b] = yy
         if ok.any():
@@ -84,7 +85,7 @@ class _Baselines:
     def matrix(self, idx, ordinal):
         k = self._bucket(idx, ordinal)
         out = np.empty(len(idx))
-        for i, (b, kk) in enumerate(zip(idx, k)):
+        for i, (b, kk) in enumerate(zip(idx, k, strict=True)):
             g = self.grade[b]
             out[i] = self.mx.get((g, kk), self.mx_rating.get(g, self.global_med))
         return out
@@ -109,9 +110,14 @@ class _RollingAbsConformal:
         self.s.extend(np.asarray(errs, float).tolist())
 
 
-def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int = 60,
-                 eval_from: int | None = None, example_bond: int | None = None,
-                 progress: bool = False) -> BacktestResult:
+def run_backtest(
+    sim: SimResult,
+    cfg: EngineConfig | None = None,
+    start_day: int = 60,
+    eval_from: int | None = None,
+    example_bond: int | None = None,
+    progress: bool = False,
+) -> BacktestResult:
     cfg = cfg or EngineConfig()
     eng = ValuationEngine(sim.bonds, sim.gov_bonds, SECTORS, cfg)
     base = _Baselines(sim)
@@ -126,19 +132,60 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
     rc = {"last_trade": _RollingAbsConformal(cfg.calib_window), "matrix": _RollingAbsConformal(cfg.calib_window)}
     tr = sim.trades
     by_day = [np.nonzero(tr.day == d)[0] for d in range(len(sim.dates))]
-    T: dict[str, list] = {k: [] for k in (
-        "day", "bond", "group", "retail", "flag", "clean", "fair_clean", "y", "y_true", "m", "sd", "z",
-        "mid_px", "lt_px", "mx_px", "lt_y", "mx_y", "lt_lo", "lt_hi", "mx_lo", "mx_hi",
-        *[f"lo_{l}" for l in lv], *[f"hi_{l}" for l in lv], *[f"abl_{a}_{l}" for a in shadow for l in lv])}
-    F: dict[str, list] = {k: [] for k in ("day", "bond", "group", "err_log", "sd_fair", "lt_err_log",
-                                          "mx_err_log", "px_err", "lt_px_err", "mx_px_err")}
+    T: dict[str, list] = {
+        k: []
+        for k in (
+            "day",
+            "bond",
+            "group",
+            "retail",
+            "flag",
+            "clean",
+            "fair_clean",
+            "y",
+            "y_true",
+            "m",
+            "sd",
+            "z",
+            "mid_px",
+            "lt_px",
+            "mx_px",
+            "lt_y",
+            "mx_y",
+            "lt_lo",
+            "lt_hi",
+            "mx_lo",
+            "mx_hi",
+            *[f"lo_{lev}" for lev in lv],
+            *[f"hi_{lev}" for lev in lv],
+            *[f"abl_{a}_{lev}" for a in shadow for lev in lv],
+        )
+    }
+    F: dict[str, list] = {
+        k: []
+        for k in (
+            "day",
+            "bond",
+            "group",
+            "err_log",
+            "sd_fair",
+            "lt_err_log",
+            "mx_err_log",
+            "px_err",
+            "lt_px_err",
+            "mx_px_err",
+        )
+    }
     daily: dict[str, list] = {k: [] for k in ("day", "n_obs", "fit_ms", "cov90", "n_scored")}
     example = {"day": [], "m": [], "sd": [], "truth": [], "trades_day": [], "trades_y": []}
     if example_bond is None:
         cnt = np.bincount(tr.bond, minlength=len(sim.bonds))
         shock_sec = set(sim.config.shock_sectors)
-        cands = [j for j, b in enumerate(sim.bonds) if b.sector in shock_sec and 3 <= cnt[j] <= 10
-                 and sim.alive(len(sim.dates) - 1)[j] and sim.alive(0)[j]]
+        cands = [
+            j
+            for j, b in enumerate(sim.bonds)
+            if b.sector in shock_sec and 3 <= cnt[j] <= 10 and sim.alive(len(sim.dates) - 1)[j] and sim.alive(0)[j]
+        ]
         example_bond = cands[0] if cands else int(np.argmax(cnt))
     eval_from = start_day + 20 if eval_from is None else eval_from
     t_start = time.perf_counter()
@@ -146,8 +193,9 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
     for d, dt in enumerate(sim.dates):
         ix = by_day[d]
         if d < start_day:  # warm-up: ingest prints but don't score
-            eng.on_close(d, dt, sim.gov_clean[d], tr.bond[ix], tr.clean[ix], tr.retail[ix],
-                         publish=(d == start_day - 1))
+            eng.on_close(
+                d, dt, sim.gov_clean[d], tr.bond[ix], tr.clean[ix], tr.retail[ix], publish=(d == start_day - 1)
+            )
             if eng.last_ingested is not None and len(ix):
                 base.ingest(d, dt.toordinal(), eng.last_ingested.bond, eng.last_ingested.s_bps)
             continue
@@ -168,27 +216,25 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
             fb = eng.book.flows(sc.bond, dt)
             curve = eng.curves[d]
 
-            def px(logs):
+            def px(logs, curve=curve, fb=fb):
                 return clean_from_spread(curve, fb, np.exp(np.minimum(logs, 12.0)))
 
             gnames = [LIQ_GROUPS[g] for g in sc.group]
-            for name, cal in shadow.items():
+            # the gaussian and mondrian_aci layers are scored directly below
+            for name in ("split_global", "mondrian"):
+                cal = shadow[name]
                 for i in range(len(sc.bond)):
-                    if name == "gaussian":
-                        continue
-                    if name == "mondrian_aci":
-                        continue
                     g = "all" if name == "split_global" else gnames[i]
                     rq, _ = cal.raw_quantiles(g)
                     nq = cal.nest(rq)
-                    for l in lv:
-                        T[f"abl_{name}_{l}"].append(float(sc.z[i] <= nq[l]))
+                    for lev in lv:
+                        T[f"abl_{name}_{lev}"].append(float(sc.z[i] <= nq[lev]))
                     cal.update(g, float(sc.z[i]), rq)
-            for l in lv:
-                T[f"abl_gaussian_{l}"].extend((sc.z <= norm.ppf(0.5 + l / 2)).astype(float).tolist())
-                T[f"abl_mondrian_aci_{l}"].extend((sc.z <= sc.q[l]).astype(float).tolist())
-                T[f"lo_{l}"].extend(px(sc.m + sc.q[l] * sc.sd).tolist())
-                T[f"hi_{l}"].extend(px(sc.m - sc.q[l] * sc.sd).tolist())
+            for lev in lv:
+                T[f"abl_gaussian_{lev}"].extend((sc.z <= norm.ppf(0.5 + lev / 2)).astype(float).tolist())
+                T[f"abl_mondrian_aci_{lev}"].extend((sc.z <= sc.q[lev]).astype(float).tolist())
+                T[f"lo_{lev}"].extend(px(sc.m + sc.q[lev] * sc.sd).tolist())
+                T[f"hi_{lev}"].extend(px(sc.m - sc.q[lev] * sc.sd).tolist())
             y_true = np.log(sim.true_spread[d, sc.bond])
             for name, pred, lo_k, hi_k in (("last_trade", lt_y, "lt_lo", "lt_hi"), ("matrix", mx_y, "mx_lo", "mx_hi")):
                 qq = rc[name].q(0.9)
@@ -196,20 +242,31 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
                 T[hi_k].extend(px(pred - qq).tolist())
                 err = np.where(np.isfinite(sc.y), np.abs(sc.y - pred), np.inf)
                 rc[name].update(err)
-            T["day"].extend([d] * len(sc.bond)); T["bond"].extend(sc.bond.tolist())
-            T["group"].extend(sc.group.tolist()); T["retail"].extend(sc.retail.tolist())
-            T["flag"].extend(tr.flag[tix].tolist()); T["clean"].extend(sc.clean.tolist())
+            T["day"].extend([d] * len(sc.bond))
+            T["bond"].extend(sc.bond.tolist())
+            T["group"].extend(sc.group.tolist())
+            T["retail"].extend(sc.retail.tolist())
+            T["flag"].extend(tr.flag[tix].tolist())
+            T["clean"].extend(sc.clean.tolist())
             T["fair_clean"].extend(sim.fair_clean[d, sc.bond].tolist())
-            T["y"].extend(sc.y.tolist()); T["y_true"].extend(y_true.tolist())
-            T["m"].extend(sc.m.tolist()); T["sd"].extend(sc.sd.tolist()); T["z"].extend(sc.z.tolist())
-            T["mid_px"].extend(px(sc.m).tolist()); T["lt_px"].extend(px(lt_y).tolist())
-            T["mx_px"].extend(px(mx_y).tolist()); T["lt_y"].extend(lt_y.tolist()); T["mx_y"].extend(mx_y.tolist())
+            T["y"].extend(sc.y.tolist())
+            T["y_true"].extend(y_true.tolist())
+            T["m"].extend(sc.m.tolist())
+            T["sd"].extend(sc.sd.tolist())
+            T["z"].extend(sc.z.tolist())
+            T["mid_px"].extend(px(sc.m).tolist())
+            T["lt_px"].extend(px(lt_y).tolist())
+            T["mx_px"].extend(px(mx_y).tolist())
+            T["lt_y"].extend(lt_y.tolist())
+            T["mx_y"].extend(mx_y.tolist())
             daily["cov90"].append(float(np.mean(sc.z <= sc.q[0.9])) if 0.9 in sc.q else np.nan)
             daily["n_scored"].append(len(sc.bond))
         else:
             daily["cov90"].append(np.nan)
             daily["n_scored"].append(0)
-        daily["day"].append(d); daily["n_obs"].append(snap.post.n_obs); daily["fit_ms"].append(snap.fit_ms)
+        daily["day"].append(d)
+        daily["n_obs"].append(snap.post.n_obs)
+        daily["fit_ms"].append(snap.fit_ms)
 
         # ---------------------------------------------- latent fair-value eval
         al = snap.alive
@@ -230,27 +287,37 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
         truth_eng = np.log(np.maximum(spread_from_clean(snap.curve, fbA, fair), 1e-3))
         truth = truth.copy()
         truth[ok] = truth_eng
-        F["day"].extend([d] * len(al_ok)); F["bond"].extend(al_ok.tolist())
+        F["day"].extend([d] * len(al_ok))
+        F["bond"].extend(al_ok.tolist())
         F["group"].extend(snap.group[ok].tolist())
         F["err_log"].extend((snap.m[ok] - truth[ok]).tolist())
         F["sd_fair"].extend(np.sqrt(snap.var_fair[ok]).tolist())
-        F["lt_err_log"].extend((lt_all - truth[ok]).tolist()); F["mx_err_log"].extend((mx_all - truth[ok]).tolist())
-        F["px_err"].extend((p_m - fair).tolist()); F["lt_px_err"].extend((p_lt - fair).tolist())
+        F["lt_err_log"].extend((lt_all - truth[ok]).tolist())
+        F["mx_err_log"].extend((mx_all - truth[ok]).tolist())
+        F["px_err"].extend((p_m - fair).tolist())
+        F["lt_px_err"].extend((p_lt - fair).tolist())
         F["mx_px_err"].extend((p_mx - fair).tolist())
         if example_bond in snap.pos:
             r = snap.pos[example_bond]
-            example["day"].append(d); example["m"].append(float(snap.m[r]))
+            example["day"].append(d)
+            example["m"].append(float(snap.m[r]))
             example["sd"].append(float(np.sqrt(snap.var_inst[r])))
-            example["truth"].append(float(truth[np.searchsorted(al, example_bond)]) if example_bond in set(al_ok.tolist())
-                                    else float(np.log(sim.true_spread[d, example_bond])))
+            example["truth"].append(
+                float(truth[np.searchsorted(al, example_bond)])
+                if example_bond in set(al_ok.tolist())
+                else float(np.log(sim.true_spread[d, example_bond]))
+            )
             q90 = snap.quantiles[LIQ_GROUPS[snap.group[r]]].get(0.9, 1.645) if snap.quantiles else 1.645
             example.setdefault("q90", []).append(float(q90))
         if progress and d % 25 == 0:
-            print(f"  day {d:4d}  obs={snap.post.n_obs:6d}  fit={snap.fit_ms:7.1f} ms  "
-                  f"elapsed={time.perf_counter() - t_start:6.1f}s", flush=True)
+            print(
+                f"  day {d:4d}  obs={snap.post.n_obs:6d}  fit={snap.fit_ms:7.1f} ms  "
+                f"elapsed={time.perf_counter() - t_start:6.1f}s",
+                flush=True,
+            )
     ex_tr = tr.bond == example_bond
     ex_y = []
-    for di, px_ in zip(tr.day[ex_tr], tr.clean[ex_tr]):
+    for di, px_ in zip(tr.day[ex_tr], tr.clean[ex_tr], strict=True):
         ex_y.append((int(di), float(px_)))
     example["bond"] = int(example_bond)
     example["bond_id"] = sim.bonds[example_bond].bond_id
@@ -258,8 +325,7 @@ def run_backtest(sim: SimResult, cfg: EngineConfig | None = None, start_day: int
     trades = {k: np.asarray(v) for k, v in T.items()}
     fairs = {k: np.asarray(v) for k, v in F.items()}
     dailys = {k: np.asarray(v, float) for k, v in daily.items()}
-    res = BacktestResult(trades, fairs, dailys, {}, example,
-                         {k: np.asarray(v) for k, v in eng.timings.items()})
+    res = BacktestResult(trades, fairs, dailys, {}, example, {k: np.asarray(v) for k, v in eng.timings.items()})
     res.summary = summarize(res, sim, eng, eval_from, lv)
     res.engine = eng
     return res
@@ -283,19 +349,30 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
     t, f = res.trades, res.fair
     ev = t["day"] >= eval_from
     clean = t["clean"][ev]
-    out: dict = {"n_scored_prints": int(ev.sum()), "eval_from_day": int(eval_from),
-                 "n_bonds": len(sim.bonds), "n_issuers": sim.config.n_issuers, "n_prints_total": len(sim.trades)}
+    out: dict = {
+        "n_scored_prints": int(ev.sum()),
+        "eval_from_day": int(eval_from),
+        "n_bonds": len(sim.bonds),
+        "n_issuers": sim.config.n_issuers,
+        "n_prints_total": len(sim.trades),
+    }
     # ---------------------------------------------------- executable (observable)
     cov = {}
-    for l in levels:
-        lo, hi = t[f"lo_{l}"][ev], t[f"hi_{l}"][ev]
-        cov[str(l)] = {"coverage": coverage(clean, lo, hi), "mean_width_px": float(np.mean(hi - lo)),
-                       "median_width_px": float(np.median(hi - lo)),
-                       "interval_score": interval_score(clean, lo, hi, 1 - l)}
+    for lv in levels:
+        lo, hi = t[f"lo_{lv}"][ev], t[f"hi_{lv}"][ev]
+        cov[str(lv)] = {
+            "coverage": coverage(clean, lo, hi),
+            "mean_width_px": float(np.mean(hi - lo)),
+            "median_width_px": float(np.median(hi - lo)),
+            "interval_score": interval_score(clean, lo, hi, 1 - lv),
+        }
     out["prism_exec"] = cov
     meth = {}
-    for name, mid, lo, hi, ylog in (("prism", "mid_px", "lo_0.9", "hi_0.9", "m"), ("last_trade", "lt_px", "lt_lo", "lt_hi", "lt_y"),
-                                    ("matrix", "mx_px", "mx_lo", "mx_hi", "mx_y")):
+    for name, mid, lo, hi, ylog in (
+        ("prism", "mid_px", "lo_0.9", "hi_0.9", "m"),
+        ("last_trade", "lt_px", "lt_lo", "lt_hi", "lt_y"),
+        ("matrix", "mx_px", "mx_lo", "mx_hi", "mx_y"),
+    ):
         ok_y = np.isfinite(t["y"][ev])
         meth[name] = {
             "mae_px": float(np.mean(np.abs(t[mid][ev] - clean))),
@@ -315,7 +392,8 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
         hit = (clean[sel] >= t["lo_0.9"][ev][sel]) & (clean[sel] <= t["hi_0.9"][ev][sel])
         lo_ci, hi_ci = wilson(int(hit.sum()), int(sel.sum()))
         out["exec_by_group"][gname] = {
-            "n": int(sel.sum()), "prism_cov90_ci95": [lo_ci, hi_ci],
+            "n": int(sel.sum()),
+            "prism_cov90_ci95": [lo_ci, hi_ci],
             "prism_cov90": coverage(clean[sel], t["lo_0.9"][ev][sel], t["hi_0.9"][ev][sel]),
             "prism_width90": float(np.mean(t["hi_0.9"][ev][sel] - t["lo_0.9"][ev][sel])),
             "prism_mae_px": float(np.mean(np.abs(t["mid_px"][ev][sel] - clean[sel]))),
@@ -328,9 +406,9 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
     abl = {}
     for a in ("gaussian", "split_global", "mondrian", "mondrian_aci"):
         row = {}
-        for l in levels:
-            v = t[f"abl_{a}_{l}"][ev]
-            row[str(l)] = float(np.mean(v))
+        for lv in levels:
+            v = t[f"abl_{a}_{lv}"][ev]
+            row[str(lv)] = float(np.mean(v))
         worst = []
         for gi in range(len(LIQ_GROUPS)):
             sel = g == gi
@@ -350,7 +428,8 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
     out["adversarial_prints"] = {"n": int(bad.sum())}
     if bad.any():
         out["adversarial_prints"]["outside_prism_95_band"] = float(
-            np.mean((t["clean"][bad] < t["lo_0.95"][bad]) | (t["clean"][bad] > t["hi_0.95"][bad])))
+            np.mean((t["clean"][bad] < t["lo_0.95"][bad]) | (t["clean"][bad] > t["hi_0.95"][bad]))
+        )
     # PIT / CRPS on log spread for clean, finite prints
     okp = ev & np.isfinite(t["y"]) & (t["flag"] == 0)
     u, ks = pit_ks(t["y"][okp], t["m"][okp], t["sd"][okp])
@@ -359,24 +438,31 @@ def summarize(res: BacktestResult, sim: SimResult, eng: ValuationEngine, eval_fr
     # ------------------------------------------------ latent fair value (sim only)
     fe = f["day"] >= eval_from
     fv = {}
-    for name, col, pcol in (("prism", "err_log", "px_err"), ("last_trade", "lt_err_log", "lt_px_err"),
-                            ("matrix", "mx_err_log", "mx_px_err")):
-        fv[name] = {"mae_log_spread": float(np.mean(np.abs(f[col][fe]))),
-                    "mae_px": float(np.mean(np.abs(f[pcol][fe]))),
-                    "rmse_px": float(np.sqrt(np.mean(f[pcol][fe] ** 2)))}
+    for name, col, pcol in (
+        ("prism", "err_log", "px_err"),
+        ("last_trade", "lt_err_log", "lt_px_err"),
+        ("matrix", "mx_err_log", "mx_px_err"),
+    ):
+        fv[name] = {
+            "mae_log_spread": float(np.mean(np.abs(f[col][fe]))),
+            "mae_px": float(np.mean(np.abs(f[pcol][fe]))),
+            "rmse_px": float(np.sqrt(np.mean(f[pcol][fe] ** 2))),
+        }
     fv["prism"]["bayes_cov90"] = float(np.mean(np.abs(f["err_log"][fe]) <= 1.645 * f["sd_fair"][fe]))
     zr = np.abs(f["err_log"][fe]) / f["sd_fair"][fe]
-    fv["prism"]["bayes_coverage"] = {str(l): float(np.mean(zr <= norm.ppf(0.5 + l / 2))) for l in levels}
-    fv["prism"]["mean_sq_std_error"] = float(np.mean(zr ** 2))
+    fv["prism"]["bayes_coverage"] = {str(lv): float(np.mean(zr <= norm.ppf(0.5 + lv / 2))) for lv in levels}
+    fv["prism"]["mean_sq_std_error"] = float(np.mean(zr**2))
     fv["by_group"] = {}
     for gi, gname in enumerate(LIQ_GROUPS):
         sel = fe & (f["group"] == gi)
         if sel.sum():
-            fv["by_group"][gname] = {"n": int(sel.sum()),
-                                     "prism_mae_px": float(np.mean(np.abs(f["px_err"][sel]))),
-                                     "lt_mae_px": float(np.mean(np.abs(f["lt_px_err"][sel]))),
-                                     "mx_mae_px": float(np.mean(np.abs(f["mx_px_err"][sel]))),
-                                     "bayes_cov90": float(np.mean(np.abs(f["err_log"][sel]) <= 1.645 * f["sd_fair"][sel]))}
+            fv["by_group"][gname] = {
+                "n": int(sel.sum()),
+                "prism_mae_px": float(np.mean(np.abs(f["px_err"][sel]))),
+                "lt_mae_px": float(np.mean(np.abs(f["lt_px_err"][sel]))),
+                "mx_mae_px": float(np.mean(np.abs(f["mx_px_err"][sel]))),
+                "bayes_cov90": float(np.mean(np.abs(f["err_log"][sel]) <= 1.645 * f["sd_fair"][sel])),
+            }
     out["fair_value"] = fv
     tm = res.timings
     out["latency_ms"] = {
