@@ -52,7 +52,7 @@ def liquidity_group(days_since: np.ndarray) -> np.ndarray:
 
 @dataclass
 class EngineConfig:
-    nu: float = 4.0
+    robust_c: float = 3.0  # print weights: Gaussian within c sd, redescending influence beyond
     reopt_every: int = 100
     max_hyper_iter: int = 15
     curve_full_refit_every: int = 20
@@ -62,7 +62,10 @@ class EngineConfig:
     calib_window: int = 2000
     adaptive: bool = True
     mondrian: bool = True
-    fair_var_calibration: bool = True  # same-day print-pair recalibration of latent variance
+    # Same-day print pairs measure the latent fair-value variance model-free (kappa, always
+    # reported). Applying kappa is off by default: pairs exist only for liquid bonds, and a
+    # global rescale learned there would also shrink the bands of the illiquid ones.
+    fair_var_calibration: bool = False
 
 
 def one_day_step(h: Hyper) -> float:
@@ -240,7 +243,7 @@ class ValuationEngine:
         self.cfg = config or EngineConfig()
         self.book = BondBook(bonds)
         self.gbook = BondBook(gov_bonds)
-        self.model = SpreadGMRF(bonds, sectors, nu=self.cfg.nu)
+        self.model = SpreadGMRF(bonds, sectors, robust_c=self.cfg.robust_c)
         groups = LIQ_GROUPS if self.cfg.mondrian else ("all",)
         self.var_calib = PairVarianceCalibrator()
         self.calib = MondrianACI(
@@ -325,17 +328,17 @@ class ValuationEngine:
         # one-day-ahead: posterior + factor/drift diffusion + print noise for this ticket size
         var_exec = np.where(retail, snap.var_retail[rows], snap.var_inst[rows])
         sd = np.sqrt(var_exec)
-        if self.cfg.fair_var_calibration:
-            step = one_day_step(snap.post.hyper)
-            self.var_calib.update(
-                snap.day + 1,
-                obs.bond[keep],
-                y - m,
-                snap.var_fair[rows] / snap.kappa_fair,
-                var_exec - snap.var_fair[rows] - step,
-                step,
-                (y - m) / sd,
-            )
+        # kappa is measured always (diagnostic) and applied only with cfg.fair_var_calibration
+        step = one_day_step(snap.post.hyper)
+        self.var_calib.update(
+            snap.day + 1,
+            obs.bond[keep],
+            y - m,
+            snap.var_fair[rows] / snap.kappa_fair,
+            var_exec - snap.var_fair[rows] - step,
+            step,
+            (y - m) / sd,
+        )
         z = np.where(np.isfinite(y), np.abs(y - m) / sd, np.inf)
         gid = snap.group[rows]
         gnames = self._group_name(gid)

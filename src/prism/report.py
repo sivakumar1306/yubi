@@ -292,6 +292,7 @@ def render_html(res, sim, runtime_s: float) -> str:
             ("worst_group_gap90", "Worst liquidity-group gap @90"),
             ("shock_cov90", "90% coverage, 30d after shock"),
             ("bayes_fair_cov90", "Bayesian 90% coverage of latent truth"),
+            ("shock_cov90_model_only", "Model-only 90% coverage, 30d after shock"),
             ("fair_mae_px", "PRISM fair-value MAE (px)"),
             ("lt_fair_mae_px", "Last-trade fair-value MAE (px)"),
             ("is90", "PRISM interval score @90"),
@@ -327,11 +328,11 @@ seed {sim.config.seed} · {s["n_scored_prints"]} out-of-sample prints scored fro
 <p class="m">Every print on day d+1 is scored against the snapshot published at the close of day d (strictly causal). Interval widths for the baselines use their own rolling split-conformal residual quantiles, so all three methods are calibrated; PRISM wins by sharpness (interval score).</p>
 <h2>2. Calibration ablation</h2>{t3}
 <div class="g">{img("reliability")}{img("group_cov")}</div>{img("rolling")}
-<p class="m">Same point predictions, different interval layers. Model-only Gaussian intervals are overconfident (misspecification: heavy-tailed, liquidity-dependent print noise). Global conformal fixes the average but not the illiquid tail; Mondrian conformal fixes per-regime coverage; ACI restores coverage after the regime break.</p>
+<p class="m">Same point predictions, different interval layers. The model's own Gaussian intervals cover {100 * ab["gaussian"]["0.9"]:.1f}% at 90% overall but miss by up to {100 * (ab["gaussian"]["worst_group_abs_gap90"] or 0):.1f} pp inside a liquidity regime (real print noise is heavy-tailed and dealer-specific). Global conformal fixes the average but not the illiquid tail; Mondrian conformal fixes per-regime coverage; ACI restores coverage after the regime break.</p>
 <h2>3. By liquidity regime</h2>{t4}<div class="g">{img("width")}{img("pit")}</div>
 <h2>4. Latent fair value (simulation-only diagnostic)</h2>{t2}{img("fair_mae")}
-<p class="m">Calibration of the Bayesian fair-value bands against the latent fair value - a quantity no real desk can observe (truth measured against the engine's fitted curve). The posterior variance is rescaled online by a factor estimated only from observable data: two prints of the same bond on the same day share the valuation error but not the print noise, so the mean cross-product of their residuals estimates the true error variance. Final factor {_p(s.get("fair_variance_calibration", {}).get("kappa_final"))} from {s.get("fair_variance_calibration", {}).get("pairs_used", 0):,} same-day pairs.</p>{t5}
+<p class="m">Calibration of the Bayesian fair-value bands against the latent fair value - a quantity no real desk can observe (truth measured against the engine's fitted curve). These are the model's own posterior bands, with no conformal correction. Observable cross-check: two prints of the same bond on the same day share the valuation error but not the print noise, so the mean cross-product of their residuals estimates the true error variance model-free; its ratio to the model's variance is {_p(s.get("fair_variance_calibration", {}).get("kappa_final"))} over {s.get("fair_variance_calibration", {}).get("pairs_used", 0):,} same-day pairs (liquid bonds only; reported, not applied).</p>{t5}
 {img("example")}
-<h2>5. Adversarial prints</h2><p>{s["adversarial_prints"]["n"]} fat-finger / distressed prints in the evaluation window; {100 * s["adversarial_prints"].get("outside_prism_95_band", float("nan")):.1f}% fall outside PRISM's 95% band (i.e. are flagged), and Student-t EM down-weights them in the fit.</p>
+<h2>5. Adversarial prints</h2><p>{s["adversarial_prints"]["n"]} fat-finger / distressed prints in the evaluation window; {100 * s["adversarial_prints"].get("outside_prism_95_band", float("nan")):.1f}% fall outside PRISM's 95% band (i.e. are flagged), and robust IRLS weights (Gaussian within 3 sd, vanishing influence beyond) remove their pull on the fit.</p>
 <h2>6. Performance</h2><div class="g">{img("latency")}<pre>{json.dumps(lat, indent=1)}\n\nEmpirical-Bayes hyper-parameters (final):\n{hyper}</pre></div>{t6}
 </body></html>"""

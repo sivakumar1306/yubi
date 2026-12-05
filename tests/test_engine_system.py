@@ -175,16 +175,15 @@ def test_term_sheet_near_maturity_rejected(bt):
         snap.value_term_sheet(b)
 
 
-def test_fair_variance_calibration_is_applied_consistently(bt):
-    """The published fair variance is the model variance scaled by the print-pair factor,
-    and the executable variance is never below the fair variance."""
+def test_fair_variance_pair_check_is_measured_not_applied_by_default(bt):
+    """kappa (same-day print pairs, model-free) is always measured and reported. By
+    default it is not applied: pairs exist only for liquid bonds, so the published fair
+    variance stays the model's own. Executable variance is never below fair variance."""
     _, res = bt
     eng = res.engine
     snap = eng.snapshot
     assert eng.var_calib.n_pairs_total > 50
-    assert snap.kappa_fair == pytest.approx(eng.var_calib.kappa)
-    assert 0.5 <= snap.kappa_fair <= 4.0
+    assert 0.5 <= eng.var_calib.kappa <= 4.0
+    assert snap.kappa_fair == 1.0
+    assert res.summary["fair_variance_calibration"]["kappa_final"] == pytest.approx(eng.var_calib.kappa)
     assert np.all(snap.var_inst >= snap.var_fair) and np.all(snap.var_retail >= snap.var_inst)
-    sim = bt[0]
-    off = ValuationEngine(sim.bonds, sim.gov_bonds, SECTORS, EngineConfig(fair_var_calibration=False))
-    assert off.var_calib.kappa == 1.0

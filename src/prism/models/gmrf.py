@@ -8,24 +8,28 @@ Observation model (one row per trade ``i`` of bond ``j`` on business day ``d``):
                   + F_sector(j)(d)        # sector random-walk factor, F(T) := 0
                   + eps_i
 
-    eps_i ~ Student-t_nu(0, sigma_i^2)                              (EM weights, capped at 1)
+    eps_i: Gaussian core, robust tail  (IRLS weight w = min(1, (c/|z|)^2), c = 3: exact
+           for |z| <= 3, influence c^2/z beyond, so a fat-finger print's pull vanishes)
     sigma_i^2 = lambda_j * L(n_j) * (sigma_P(ticket) / (DV01_i s_hat_i))^2   # print noise, delta method
               + (sigma_curve / s_hat_i)^2                                    # curve-fit error that day
               + rho_bond * age_i                                             # bond drift since print
               + rho_issuer * (age_i - H_I)^+ + q * (age_i - H_F)^+           # drift beyond knot horizon
+              + J_k^2 f_i (1 - f_i)              # print at fraction f_i of a knot gap holding a jump J_k
 
     L(n_j)   = exp(eta * (log 11 - log(1 + n_j)))  observable illiquidity: fewer prints -> noisier quotes
     lambda_j = per-bond noise scale, conjugate-shrunk EM estimate (erratic dealers are trusted less)
 
 Random walks live on *non-uniform* knot grids (daily near the valuation date,
-sparse further back) with exact-gap increment variances, and their increments
-are Student-t (EM weights on the increment precisions), so a sector or issuer
-can *jump* (credit event, contagion) without the Gaussian smoothing that makes a
-plain random walk confidently wrong for days after a shock. Anchoring the sector
-factor at the valuation date to zero makes the static terms the *current*
-level: stale prints are rolled forward by the sector's estimated move.
+sparse further back) with exact-gap increment variances. Their increments get
+the same robust IRLS weights as prints (Gaussian within c sd, so the volatility
+is fitted unbiased; down-weighted beyond), so a sector or issuer can *jump*
+(credit event, contagion) without the Gaussian smoothing that makes a plain
+random walk confidently wrong for days after a shock. A print inside a knot gap
+that holds a jump also gets the jump's bridge variance (``jump_bridge_variance``).
+Anchoring the sector factor at the valuation date to zero makes the static terms
+the *current* level: stale prints are rolled forward by the sector's estimated move.
 
-Given the EM weights everything is jointly Gaussian, so the posterior is exact:
+Given the IRLS weights everything is jointly Gaussian, so the posterior is exact:
 ``A = X'WX + Lambda``, ``theta = mu0 + A^{-1} X'W(y - X mu0)`` via a sparse
 symmetric factorisation (P ~ 2.5e3, ~0.5% dense). The 9 hyper-parameters are set
 by type-II maximum likelihood (empirical Bayes) on the closed-form marginal
@@ -172,7 +176,7 @@ class Posterior:
     hyper: Hyper
     val_day: int
     n_obs: int
-    weights: np.ndarray  # Student-t EM weights per observation (diagnostic)
+    weights: np.ndarray  # robust IRLS weights per observation (diagnostic)
     sigma_obs: np.ndarray
     resid_z: np.ndarray
     log_marginal: float
@@ -191,7 +195,7 @@ def _stacked_chains(step_prec: np.ndarray, node0_prec: float) -> sparse.csr_matr
     """Block-diagonal precision of m independent random-walk chains of n knots.
 
     ``step_prec`` is (m, n-1): one precision per increment, so each increment can
-    carry its own EM weight (Student-t increments = jump-robust random walk)."""
+    carry its own IRLS weight (robust increments = jump-robust random walk)."""
     m, nm1 = step_prec.shape
     n = nm1 + 1
     main = np.zeros((m, n))
@@ -238,11 +242,11 @@ class SpreadGMRF:
         sectors: tuple[str, ...],
         sector_knot_ages=SECTOR_KNOT_AGES,
         issuer_knot_ages=ISSUER_KNOT_AGES,
-        nu: float = 4.0,
+        robust_c: float = 3.0,
         irls_iters: int = 3,
-        cap_weights: bool = True,
-        nu_rw: float | None = 3.0,
+        rw_robust_c: float | None = 3.0,
         bond_noise_prior: float | None = 8.0,
+        jensen_cap: float | None = 0.25,
     ):
         self.bonds = list(bonds)
         self.features = FeatureMap(self.bonds, sectors)
@@ -260,9 +264,9 @@ class SpreadGMRF:
                 raise ValueError("knot ages must start at 0 and strictly increase")
         self.nK, self.nKI = len(self.ages_F), len(self.ages_I)
         self.horizon = int(max(self.ages_F[-1], self.ages_I[-1]))
-        self.nu, self.irls_iters, self.nu_rw = nu, irls_iters, nu_rw
+        self.robust_c, self.irls_iters, self.rw_robust_c = robust_c, irls_iters, rw_robust_c
         self.bond_noise_prior = bond_noise_prior
-        self.cap_weights = cap_weights
+        self.jensen_cap = jensen_cap
         self.p = self.features.p
         self.nI, self.nB, self.nS = len(issuers), len(self.bonds), len(self.sectors)
         self.off_u = self.p
@@ -345,13 +349,31 @@ class SpreadGMRF:
         return 1.0 / (np.diff(self.ages_F) * h.q_factor)
 
     def increment_weights(self, theta: np.ndarray, h: Hyper) -> tuple[np.ndarray, np.ndarray]:
-        """Student-t EM weights for random-walk increments (capped at 1)."""
+        """Robust IRLS weights for the random-walk increments: ``(w_issuer, w_factor)``.
+
+        Same weight function as for prints, for the same reason: capped Student-t(3)
+        weights shrank every increment beyond 1 sd, and empirical Bayes then fitted
+        the sector volatility at ~0.75x its true value (simulation-based calibration),
+        which made the bands of bonds without recent prints too narrow."""
         U = theta[self.off_u : self.off_v].reshape(self.nI, self.nKI)
         F = theta[self.off_F :].reshape(self.nS, self.nK)
         zi = np.diff(U, axis=1) ** 2 * self.iss_base_prec(h)
         zf = np.diff(F, axis=1) ** 2 * self.fac_base_prec(h)
-        nu = self.nu_rw
-        return (np.minimum((nu + 1) / (nu + zi), 1.0), np.minimum((nu + 1) / (nu + zf), 1.0))
+        return self.robust_weights(zi, self.rw_robust_c), self.robust_weights(zf, self.rw_robust_c)
+
+    def robust_weights(self, z2: np.ndarray, c: float | None = None) -> np.ndarray:
+        """IRLS weights: 1 inside ``c`` standard deviations, ``(c/|z|)^2`` beyond.
+
+        The weights must leave the Gaussian core untouched. The earlier Student-t(4)
+        weights (capped at 1) down-weighted every print beyond 1 sd, a third of
+        perfectly normal prints. Empirical Bayes then fitted the noise variance to
+        the shrunk residuals at 0.67x its true value, and every print was treated as
+        carrying 1.34x its real information: the posterior was overconfident by
+        exactly the factor seen out of sample. With ``c = 3`` the core is exact
+        (fitted variance 0.998x for Gaussian noise), while the influence ``w z = c^2/z``
+        of a print beyond ``c`` decays to zero, so fat-fingers are still rejected."""
+        c2 = (self.robust_c if c is None else c) ** 2
+        return np.minimum(1.0, c2 / np.maximum(z2, 1e-300))
 
     @staticmethod
     def liq_multiplier(h: Hyper, counts: np.ndarray) -> np.ndarray:
@@ -374,6 +396,35 @@ class SpreadGMRF:
         lam = (a0 + ss) / (a0 + np.maximum(counts - 1, 0))
         return np.clip(lam, 0.25, 25.0)
 
+    def print_noise_variance(
+        self,
+        h: Hyper,
+        obs: Observations,
+        s_hat: np.ndarray,
+        counts: np.ndarray | None = None,
+        lam_b: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Dealer print noise in log-spread units (delta method from price noise)."""
+        sig_p = np.where(obs.retail, h.sig_retail, h.sig_inst)
+        noise = (sig_p / (np.maximum(obs.dv01, 1e-6) * s_hat)) ** 2
+        if counts is not None:
+            noise = noise * self.liq_multiplier(h, counts[obs.bond])
+        if lam_b is not None:
+            noise = noise * lam_b[obs.bond]
+        return noise
+
+    def jensen_corrected(self, y_raw: np.ndarray, noise_var: np.ndarray) -> np.ndarray:
+        """Second-order bias correction of log-spread prints.
+
+        Dealer noise is symmetric in price, hence (to first order) in spread, but
+        ``E[log(s + e)] = log s - Var(e / s) / 2``: the log of a noisy print sits
+        below the log of the fair spread by half its relative noise variance. Left
+        alone, noisy (short-dated, illiquid) bonds are valued systematically tight,
+        a bias the posterior variance knows nothing about."""
+        if self.jensen_cap is None:
+            return y_raw
+        return y_raw + 0.5 * np.minimum(noise_var, self.jensen_cap)
+
     def obs_variance(
         self,
         h: Hyper,
@@ -382,19 +433,47 @@ class SpreadGMRF:
         val_day: int,
         counts: np.ndarray | None = None,
         lam_b: np.ndarray | None = None,
+        jumps: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> np.ndarray:
-        sig_p = np.where(obs.retail, h.sig_retail, h.sig_inst)
-        noise = (sig_p / (np.maximum(obs.dv01, 1e-6) * s_hat)) ** 2
-        if counts is not None:
-            noise = noise * self.liq_multiplier(h, counts[obs.bond])
-        if lam_b is not None:
-            noise = noise * lam_b[obs.bond]
+        noise = self.print_noise_variance(h, obs, s_hat, counts, lam_b)
         noise = noise + (h.sig_curve_bp / s_hat) ** 2  # curve-fit error of the print's day
         age = np.maximum(val_day - obs.day, 0).astype(float)
         # prints older than the knot horizon load on the oldest knot: charge the issuer and
         # sector random-walk drift accrued beyond the horizon to the print's variance
         beyond = h.rho_issuer * np.maximum(age - self.ages_I[-1], 0) + h.q_factor * np.maximum(age - self.ages_F[-1], 0)
-        return noise + h.rho_drift * age + beyond
+        var = noise + h.rho_drift * age + beyond
+        if jumps is not None:
+            var = var + self.jump_bridge_variance(obs, age, *jumps)
+        return var
+
+    def jump_excess(self, theta: np.ndarray, h: Hyper) -> tuple[np.ndarray, np.ndarray]:
+        """Squared size of the *jump* part of every random-walk increment: the part of
+        ``dU^2`` (issuer) / ``dF^2`` (sector) beyond ``c^2`` times its random-walk variance.
+        Zero for an ordinary increment; about ``J^2`` for a jump of size ``J``."""
+        c2 = (self.rw_robust_c or 3.0) ** 2
+        U = theta[self.off_u : self.off_v].reshape(self.nI, self.nKI)
+        F = theta[self.off_F :].reshape(self.nS, self.nK)
+        ji = np.maximum(np.diff(U, axis=1) ** 2 - c2 / self.iss_base_prec(h), 0.0)
+        jf = np.maximum(np.diff(F, axis=1) ** 2 - c2 / self.fac_base_prec(h), 0.0)
+        return ji, jf
+
+    def jump_bridge_variance(self, obs: Observations, age: np.ndarray, ji: np.ndarray, jf: np.ndarray) -> np.ndarray:
+        """Variance of a print around the chord of a knot gap that holds a jump.
+
+        Between knots a print loads on the straight line joining them. That is
+        right for a random walk on average, but a jump of size ``J`` somewhere
+        inside the gap puts every print in it off the chord, by ``J (1 - f)``
+        before the jump and ``-J f`` after (``f`` = position in the gap). With the
+        jump date unknown inside the gap the deviation has variance ``J^2 f (1-f)``.
+        Without it the gap's prints, wrong by up to ``J / 2`` yet not quite outliers,
+        keep pulling bond and issuer effects for as long as the jump stays inside the
+        window (months, because the knots further back are sparse)."""
+        i0, _, fi = self._interp(age, self.ages_I)
+        out = ji[self.bond_issuer[obs.bond], i0] * fi * (1.0 - fi)
+        k0, _, ff = self._interp(age, self.ages_F)
+        sec = self.bond_sector[obs.bond]
+        ok = sec >= 0
+        return out + np.where(ok, jf[np.where(ok, sec, 0), k0] * ff * (1.0 - ff), 0.0)
 
     # --------------------------------------------------------------------- fit
     def _solve(self, X, y, prec, h, w_iss=None, w_fac=None):
@@ -420,7 +499,8 @@ class SpreadGMRF:
     ) -> Posterior:
         h = hyper or Hyper()
         X = self.design(obs, val_day)
-        y = np.log(np.maximum(obs.s_bps, LOG_SPREAD_FLOOR_BPS))
+        y_raw = np.log(np.maximum(obs.s_bps, LOG_SPREAD_FLOOR_BPS))
+        y = y_raw
         s_hat = np.clip(np.where(obs.s_bps > LOG_SPREAD_FLOOR_BPS, obs.s_bps, 50.0), 5.0, 5000.0)
         w = np.ones(len(obs))
         counts = np.bincount(obs.bond, minlength=self.nB) if len(obs) else np.zeros(self.nB, int)
@@ -428,22 +508,23 @@ class SpreadGMRF:
         wi = wf = None
 
         lam_b = np.ones(self.nB)  # per-bond print-noise scale (EM, shrunk to 1)
+        jumps = None  # squared jump sizes per random-walk increment (variance of prints in that gap)
 
         def irls(h, s_hat, w, iters):
-            nonlocal wi, wf, lam_b
+            nonlocal wi, wf, lam_b, y, jumps
             theta = fac = lml = var = None
             for _ in range(iters):
-                var = self.obs_variance(h, obs, s_hat, val_day, counts, lam_b)
+                var = self.obs_variance(h, obs, s_hat, val_day, counts, lam_b, jumps)
+                y = self.jensen_corrected(y_raw, self.print_noise_variance(h, obs, s_hat, counts, lam_b))
                 theta, fac, lml = self._solve(X, y, w / var, h, wi, wf)
-                if self.nu_rw is not None:
+                if self.rw_robust_c is not None:
                     wi, wf = self.increment_weights(theta, h)
+                    jumps = self.jump_excess(theta, h)
                 fitted = X @ theta
                 z2 = (y - fitted) ** 2 / var
                 if self.bond_noise_prior is not None and len(obs):
                     lam_b = self.bond_noise_scale(obs, z2 * lam_b[obs.bond], w, counts)
-                w = (self.nu + 1.0) / (self.nu + z2)
-                if self.cap_weights:  # EM weights may only down-weight (never sharpen) a print
-                    w = np.minimum(w, 1.0)
+                w = self.robust_weights(z2)
                 s_hat = np.clip(np.exp(fitted), 5.0, 5000.0)
             return theta, fac, lml, s_hat, w, var
 
@@ -452,9 +533,10 @@ class SpreadGMRF:
 
             def nll(v):
                 hh = Hyper.from_vec(v)
-                var_ = self.obs_variance(hh, obs, s_hat, val_day, counts, lam_b)
+                var_ = self.obs_variance(hh, obs, s_hat, val_day, counts, lam_b, jumps)
+                y_ = self.jensen_corrected(y_raw, self.print_noise_variance(hh, obs, s_hat, counts, lam_b))
                 try:
-                    return -self._solve(X, y, w / var_, hh, wi, wf)[2]
+                    return -self._solve(X, y_, w / var_, hh, wi, wf)[2]
                 except (RuntimeError, np.linalg.LinAlgError):  # pragma: no cover
                     return 1e30
 
@@ -472,9 +554,13 @@ class SpreadGMRF:
             sig = np.sqrt(var)
         else:
             resid_z = sig = np.zeros(0)
-        if self.nu_rw is not None and wi is not None:  # final solve consistent with final weights
+        if self.rw_robust_c is not None and wi is not None:  # final solve consistent with final weights
             theta, fac, lml = self._solve(X, y, w / var, h, wi, wf)
-        meta = {"w_issuer_increments": wi, "w_factor_increments": wf, "bond_noise_scale": lam_b}
+        meta = {
+            "w_issuer_increments": wi,
+            "w_factor_increments": wf,
+            "bond_noise_scale": lam_b,
+        }
         return Posterior(theta, fac, h, val_day, len(obs), w, sig, resid_z, float(lml), meta, bond_counts=counts)
 
     # ----------------------------------------------------------------- predict

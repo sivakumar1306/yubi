@@ -101,7 +101,7 @@ def test_no_observations_returns_prior():
     assert np.all(np.isfinite(pr["mean"])) and np.all(pr["var"] > 0.03)  # honest, wide uncertainty
 
 
-def test_student_t_downweights_fat_finger_prints():
+def test_robust_weights_reject_fat_finger_prints():
     rng = np.random.default_rng(3)
     m = SpreadGMRF(_universe(), SECT)
     truth = _truth(m, rng)
@@ -286,14 +286,14 @@ def test_bond_noise_scale_learns_erratic_dealer():
     assert v[1] > v[0]
 
 
-def test_student_t_increments_track_a_sector_jump():
+def test_robust_increments_track_a_sector_jump():
     """A +0.4 sector jump 3 days before valuation; one issuer went quiet *before* the
     jump, so only the sector factor can carry the news to its bonds. A Gaussian random
-    walk smears the jump over the knots and misses by ~5 sd (overconfident); heavy-tailed
-    (Student-t, EM) increments let the factor jump and stay calibrated."""
+    walk smears the jump over the knots and misses by ~3 sd (overconfident); robust
+    (IRLS-weighted) increments let the factor jump and stay calibrated."""
     res = {}
-    for nu_rw in (None, 3.0):
-        m = SpreadGMRF(_universe(), SECT, nu_rw=nu_rw, irls_iters=4)
+    for rw_c in (None, 3.0):
+        m = SpreadGMRF(_universe(), SECT, rw_robust_c=rw_c, irls_iters=4)
         r2 = np.random.default_rng(13)
         truth = _truth(m, r2)
         nbfc = m.bond_sector == 0
@@ -314,7 +314,72 @@ def test_student_t_increments_track_a_sector_jump():
         idx = np.nonzero(quiet)[0]
         pr = m.predict_bonds(post, idx, np.full(len(idx), 5.0))
         err = pr["mean"] - (truth[idx] + 0.4)
-        res[nu_rw] = (np.mean(np.abs(err)), np.mean(np.abs(err) / np.sqrt(pr["var"])))
-    assert res[None][1] > 3.0  # Gaussian RW: confidently wrong
-    assert res[3.0][1] < 1.0  # Student-t RW: error within its own uncertainty
+        res[rw_c] = (np.mean(np.abs(err)), np.mean(np.abs(err) / np.sqrt(pr["var"])))
+    assert res[None][1] > 2.5  # Gaussian RW: confidently wrong
+    assert res[3.0][1] < 1.0  # robust RW: error within its own uncertainty
     assert res[3.0][0] < 0.25 * res[None][0]
+
+
+def test_robust_weights_leave_gaussian_core_untouched():
+    """Root cause of the old overconfidence: capped Student-t weights shrink every print
+    beyond 1 sd, so the noise variance fitted to the weighted residuals is biased low
+    (~0.67x for t4) and the posterior trusts each print ~1.5x too much. The robust
+    weights must be exactly 1 within c sd, so the weighted variance of Gaussian
+    residuals is unbiased, while a 20-sd print keeps almost no weight."""
+    m = SpreadGMRF(_universe(2, 1), SECT)
+    z = np.random.default_rng(0).standard_normal(400_000)
+    w = m.robust_weights(z**2)
+    assert np.all(w[np.abs(z) <= 3.0] == 1.0)
+    assert m.robust_weights(np.array([400.0]))[0] == pytest.approx(9 / 400)
+
+    def fitted_noise_var(weight_fn):  # IRLS + ML fixed point: s2 = mean(w(z^2/s2) z^2)
+        s2 = 1.0
+        for _ in range(200):
+            s2 = np.mean(weight_fn(z**2 / s2) * z**2)
+        return s2
+
+    assert fitted_noise_var(m.robust_weights) == pytest.approx(1.0, abs=0.02)
+    t4 = fitted_noise_var(lambda u: np.minimum(5.0 / (4.0 + u), 1.0))  # the old capped t4 weights
+    assert 0.6 < t4 < 0.72
+
+
+def test_jensen_correction_removes_log_bias_of_noisy_prints():
+    """E[log(s + e)] = log s - Var(e/s)/2: the log of a noisy print sits below the log of
+    fair value. The correction adds half the (capped) relative noise variance back."""
+    m = SpreadGMRF(_universe(2, 1), SECT)
+    rng = np.random.default_rng(1)
+    s, rel = 200.0, 0.15
+    y_raw = np.log(s * (1 + rel * rng.standard_normal(1_000_000)))
+    corr = m.jensen_corrected(y_raw, np.full(len(y_raw), rel**2))
+    assert np.mean(y_raw) - np.log(s) < -0.01  # visible bias
+    assert np.mean(corr) == pytest.approx(np.log(s), abs=2e-3)
+    off = SpreadGMRF(_universe(2, 1), SECT, jensen_cap=None)
+    np.testing.assert_array_equal(off.jensen_corrected(y_raw[:5], np.ones(5)), y_raw[:5])
+
+
+def test_jump_bridge_variance_only_inside_a_jump_gap():
+    """A print between two knots loads on their chord. An ordinary increment adds nothing;
+    a jump J inside the gap makes every print in it uncertain by J^2 f(1-f); prints on a
+    knot are unaffected."""
+    m = SpreadGMRF(_universe(4, 2), SECT)
+    h = Hyper(q_factor=3e-5, rho_issuer=1e-5)
+    theta = np.zeros(m.P)
+    k = int(np.searchsorted(m.ages_F, 33))  # sector gap 26 -> 33 days
+    sec = 0
+    F = theta[m.off_F :].reshape(m.nS, m.nK)
+    F[sec, :k] = 0.35  # newer knots sit 0.35 above older ones: a jump inside (26, 33)
+    ji, jf = m.jump_excess(theta, h)
+    assert np.all(ji == 0.0)
+    gap = m.ages_F[k] - m.ages_F[k - 1]
+    assert jf[sec, k - 1] == pytest.approx(0.35**2 - 9 * 3e-5 * gap)
+    assert np.count_nonzero(jf) == 1
+    j = int(np.nonzero(m.bond_sector == sec)[0][0])
+    ages = np.array([26.0, 28.0, 29.5, 33.0, 10.0])
+    obs = Observations(
+        np.full(5, j), (100 - ages).astype(int), np.full(5, 100.0), np.full(5, 0.04), np.zeros(5, bool), np.full(5, 5.0)
+    )
+    v = m.jump_bridge_variance(obs, 100.0 - obs.day, ji, jf)
+    f = (100.0 - obs.day - 26.0) / gap
+    expect = np.where((f > 0) & (f < 1), jf[sec, k - 1] * f * (1 - f), 0.0)
+    np.testing.assert_allclose(v, expect, atol=1e-15)
+    assert v[0] == v[3] == v[4] == 0.0 and v[2] > v[1] > 0
