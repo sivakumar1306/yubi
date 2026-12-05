@@ -69,5 +69,5 @@ Tooling: Claude Code; every result verified by running.
 - **Bug:** infinite ACI quantiles in thin groups inflated widths to 31.7px; published bands are now capped at ±8 sd.
 - **Wrong diagnoses:** the AI blamed v1's 77% coverage on curve extrapolation, then on shared same-day curve error; measurement refuted both.
 - **Masked root cause:** the AI's capped Student-t weights fitted noise variance at 0.67× truth, hidden behind a rescaling patch. Simulation-based calibration exposed it; Gaussian-core weights fixed it (0.87→0.90).
-- **Dead ends:** bridge variance, sector-volatility EM, longer knot grids: no measured gain; reverted.
+- **Dead ends:** full Brownian-bridge variance, sector-volatility EM, longer knot grids: no measured gain; reverted.
 - **Vacuous test:** the first jump test passed for Gaussian increments too (liquid issuers absorbed the jump); rewritten with a quiet issuer.
